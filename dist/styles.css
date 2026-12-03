@@ -192,7 +192,7 @@ h1, h2, h3, p, figure { margin: 0; }
 .poster.review .poster-media,
 .poster.brand .poster-media {
   background-color: transparent;
-  background-position: center;
+  background-position: center top;
   background-repeat: no-repeat;
   background-size: contain;
 }
@@ -241,7 +241,7 @@ h1, h2, h3, p, figure { margin: 0; }
   inset: max(24px, 5.7292%) 6% 77.1875%;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-end;
   overflow: hidden;
   font-size: clamp(12px, 8.5cqw, 21px);
   line-height: 1.1;

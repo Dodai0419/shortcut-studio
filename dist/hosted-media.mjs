@@ -4,26 +4,30 @@ import {
 } from "./mediabunny.min.mjs";
 
 const formats = {
-  lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 560, height: 800 },
-  review: { name: "제품·리뷰", layout: "blur", color: "#101922", accent: "#8bddfa", top: 640, height: 720 },
-  sports: { name: "스포츠", layout: "panel", color: "#081c39", accent: "#ffd548", top: 560, height: 800 },
+  lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
+  review: { name: "제품·리뷰", layout: "blur", color: "#101922", accent: "#8bddfa", top: 536, height: 824 },
+  sports: { name: "스포츠", layout: "panel", color: "#081c39", accent: "#ffd548", top: 518, height: 842 },
   creator: { name: "크리에이터", layout: "fill", color: "#091310", accent: "#58e3d2" },
   interview: { name: "인터뷰", layout: "fill", color: "#171212", accent: "#ffd0ab" },
-  gaming: { name: "게임·콘텐츠", layout: "panel", color: "#151023", accent: "#bba1ff", top: 560, height: 800 },
-  brand: { name: "브랜드", layout: "blur", color: "#1a1219", accent: "#ff9f84", top: 600, height: 760 },
+  gaming: { name: "게임·콘텐츠", layout: "panel", color: "#151023", accent: "#bba1ff", top: 518, height: 842 },
+  brand: { name: "브랜드", layout: "blur", color: "#1a1219", accent: "#ff9f84", top: 526, height: 834 },
 };
 const CANVAS_HEIGHT = 1920;
 const HEADLINE_TOP = 110;
 const HEADLINE_BOTTOM = 438;
 const HEADLINE_CENTER = 286;
+const HEADLINE_INK_BOTTOM = 430;
+const HEADSPACE_RECLAIM = 120;
 const OUTPUT_FPS = 30;
 const MAX_ANALYSIS_POINTS = 100;
 
 function fit(ctx, frame, x, y, width, height, mode) {
-  const ratio = (mode === "fill" ? Math.max : Math.min)(width / frame.width, height / frame.height);
+  const fill = mode === "fill";
+  const ratio = (fill ? Math.max : Math.min)(width / frame.width, height / frame.height);
   const drawW = frame.width * ratio;
   const drawH = frame.height * ratio;
-  ctx.drawImage(frame, x + (width - drawW) / 2, y + (height - drawH) / 2, drawW, drawH);
+  const imageTop = fill ? y + (height - drawH) / 2 : y;
+  ctx.drawImage(frame, x + (width - drawW) / 2, imageTop, drawW, drawH);
 }
 
 function layoutHeadline(ctx, width, text) {
@@ -56,13 +60,16 @@ function layoutHeadline(ctx, width, text) {
     while (letters.length && ctx.measureText(letters.join("") + "…").width > maxWidth) letters.pop();
     lines[1] = letters.join("").trimEnd() + "…";
   }
-  return {font, size, maxWidth, lines:lines.slice(0, 2)};
+  const visible = lines.slice(0, 2);
+  const inkDescent = ctx.measureText(visible.at(-1)).actualBoundingBoxDescent;
+  return {font, size, maxWidth, lines:visible, inkDescent};
 }
 
 function drawHeadline(ctx, width, height, preset, title) {
   const scale = height / CANVAS_HEIGHT;
+  const cover = preset.layout === "fill";
   ctx.save();
-  if (preset.layout === "fill") {
+  if (cover) {
     ctx.fillStyle = "rgba(0,0,0,.43)";
     ctx.fillRect(0, 0, width, HEADLINE_BOTTOM * scale);
   }
@@ -71,12 +78,16 @@ function drawHeadline(ctx, width, height, preset, title) {
   ctx.clip();
   ctx.font = title.font;
   ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
+  ctx.textBaseline = cover ? "middle" : "alphabetic";
   ctx.strokeStyle = "#0a0a0a";
   ctx.lineWidth = 5 * scale;
   ctx.lineJoin = "round";
+  const lineHeight = title.size * 1.15;
+  const lastBaseline = cover
+    ? HEADLINE_CENTER * scale + (title.lines.length - 1) * lineHeight / 2
+    : HEADLINE_INK_BOTTOM * scale - title.inkDescent;
   for (const [index, line] of title.lines.entries()) {
-    const y = HEADLINE_CENTER * scale + (index - (title.lines.length - 1) / 2) * title.size * 1.15;
+    const y = lastBaseline - (title.lines.length - 1 - index) * lineHeight;
     ctx.fillStyle = title.lines.length === 1 || index === 1 ? preset.accent : "#ffffff";
     ctx.strokeText(line, width * .482, y, title.maxWidth);
     ctx.fillText(line, width * .482, y, title.maxWidth);
@@ -91,8 +102,10 @@ function drawFrame(ctx, canvas, frame, preset, caption, title) {
   if (preset.layout === "fill") {
     fit(ctx, frame, 0, 0, width, height, "fill");
   } else {
-    const panelTop = Math.round(height * preset.top / CANVAS_HEIGHT);
-    const panelHeight = Math.round(height * preset.height / CANVAS_HEIGHT);
+    const reclaim = title ? 0 : HEADSPACE_RECLAIM;
+    const panelTop = Math.round(height * (preset.top - reclaim) / CANVAS_HEIGHT);
+    const panelBottom = Math.round(height * (preset.top + preset.height) / CANVAS_HEIGHT);
+    const panelHeight = panelBottom - panelTop;
     if (preset.layout === "blur") {
       ctx.save();
       ctx.beginPath();

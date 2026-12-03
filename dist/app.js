@@ -5,19 +5,19 @@ const presets = [
     id: "lecture", group: "education", label: "강의·교육", name: "강의 하이라이트",
     description: "판서와 자료가 보이는 레이아웃", headline: ["복잡한 개념을", "한 문장으로 정리"],
     sample: ["오늘의 ", "핵심 공식", "이에요"], accent: "#a6f36c", fill: "#100e12",
-    top: "29.1667%", bottom: "29.1667%", crop: "center 33%", captionAt: "78.125%", font: "sans",
+    top: "26.9792%", bottom: "29.1667%", crop: "center 33%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "review", group: "product", label: "패션·리뷰", name: "제품 리뷰",
     description: "원본 비율과 제품 디테일 유지", headline: ["직접 써보니", "달랐던 세 가지"],
     sample: ["이 부분이 ", "제일 편해요", ""], accent: "#8bddfa", fill: "#231919",
-    top: "33.3333%", bottom: "29.1667%", crop: "center 30%", blur: true, captionAt: "78.125%", font: "sans",
+    top: "27.9167%", bottom: "29.1667%", crop: "center 30%", blur: true, captionAt: "78.125%", font: "sans",
   },
   {
     id: "sports", group: "action", label: "스포츠", name: "스포츠 분석",
     description: "와이드 샷과 핵심 수치 강조", headline: ["승부를 가른", "마지막 한 번의 샷"],
     sample: ["포인트는 ", "거리에", " 있어요"], accent: "#ffd548", fill: "#081c39",
-    top: "29.1667%", bottom: "29.1667%", crop: "center 13%", captionAt: "78.125%", font: "sans",
+    top: "26.9792%", bottom: "29.1667%", crop: "center 13%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "creator", group: "talk", label: "크리에이터", name: "크리에이터 토크",
@@ -35,13 +35,13 @@ const presets = [
     id: "gaming", group: "action", label: "게임·콘텐츠", name: "게임 하이라이트",
     description: "게임 화면과 UI가 보이는 와이드 컷", headline: ["마지막 10초에", "이렇게 뒤집었다"],
     sample: ["지금이 ", "타이밍", "이에요"], accent: "#bba1ff", fill: "#151023",
-    top: "29.1667%", bottom: "29.1667%", crop: "center 49%", captionAt: "78.125%", font: "sans",
+    top: "26.9792%", bottom: "29.1667%", crop: "center 49%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "brand", group: "product", label: "브랜드", name: "브랜드 스토리",
     description: "원본과 어울리는 블러 배경", headline: ["매일 손이 가는", "작은 이유"],
     sample: ["자세히 보면 ", "디테일", "이 보여요"], accent: "#ff9f84", fill: "#2c1b1e",
-    top: "31.25%", bottom: "29.1667%", crop: "center 52%", blur: true, captionAt: "78.125%", font: "sans",
+    top: "27.3958%", bottom: "29.1667%", crop: "center 52%", blur: true, captionAt: "78.125%", font: "sans",
   },
 ];
 
