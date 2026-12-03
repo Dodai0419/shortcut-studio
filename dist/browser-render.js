@@ -4,9 +4,12 @@ const MAX_BYTES = 250 * 1024 * 1024;
 
 /** Render device-local, browser-decodable video as independently downloadable 9:16 MP4 clips. */
 export async function renderBrowserClips(file, {
-  preset, count, duration, resolution = 720, onProgress = () => {},
+  preset, count, duration, minDuration, maxDuration, resolution = 720, headline = '', onProgress = () => {},
 } = {}) {
   if (count === 0) {
+    if (minDuration !== undefined || maxDuration !== undefined) {
+      await renderLocalShorts(null, { count, minDuration, maxDuration });
+    }
     onProgress('done', 100);
     return { clips: [], warnings: [], source: null, captions: false, selection: 'skipped' };
   }
@@ -15,10 +18,10 @@ export async function renderBrowserClips(file, {
   if (!('VideoEncoder' in globalThis) || !('VideoDecoder' in globalThis)) {
     throw new Error('동영상을 처리하려면 WebCodecs를 지원하는 최신 Chrome 또는 Edge에서 열어 주세요.');
   }
-  const result = await renderLocalShorts(file, { preset, count, duration, resolution, onProgress });
+  const result = await renderLocalShorts(file, { preset, count, duration, minDuration, maxDuration, resolution, headline, onProgress });
   return {
     ...result,
-    selection: 'distributed',
+    selection: result.selection === 'uniform' ? 'distributed' : result.selection,
     clips: result.clips.map(({ file: blob, poster: thumbnail, ...clip }) => ({ ...clip, blob, thumbnail })),
   };
 }

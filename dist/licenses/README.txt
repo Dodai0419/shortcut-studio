@@ -14,3 +14,31 @@ Big Buck Bunny Trailer © Blender Foundation — CC BY 3.0
 원본 영상에서 구간을 선택하고 세로 화면으로 재편집했습니다.
 https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_1080p.ogv
 https://creativecommons.org/licenses/by/3.0/
+
+릴스 포맷 설계 참고
+
+강의·교육, 제품 리뷰, 스포츠, 게임, 브랜드는 제목과 원본을 다른 영역에 놓습니다.
+1080×1920 기준 제목 입력 영역은 y=110–438입니다. 원본 표시 영역은 강의·스포츠·게임에서 y=560, 브랜드에서 y=600, 제품 리뷰에서 y=640부터 시작합니다. 리뷰의 최소 설계 간격은 202px입니다. 실제 표시 위치는 원본 종횡비에 따라 더 안쪽일 수 있습니다.
+크리에이터와 인터뷰는 인물 중심 화면을 살리기 위해 기본 제목을 비웁니다. 자동 추천은 크리에이터 자막을 아래쪽에, 인터뷰 자막을 중앙 근처에 배치하고 인터뷰의 단어 강조는 줄였습니다.
+
+2026년 10~11월 한국 릴스에서 비교한 사례
+- 탑스타 그레이스, 분리된 제목 영역과 자르지 않은 강의 화면 https://www.instagram.com/topstar_grace/reel/DeslUs9y4Dd/
+- 깡스타일리스트, 착장 전체가 보이는 패션 컷과 연도·상품 텍스트의 층위 https://www.instagram.com/kkang.stylist/reel/DgFWtD1y9_a/
+- young0e24, 착장 전신을 유지하는 상단 한 줄 표기 https://www.instagram.com/young0e24/reel/DfrzU_-JhbK/
+- gongjunora, 풀프레임과 하단 짧은 대사 자막 https://www.instagram.com/gongjunora/reel/DgMrFbSoMx8/
+- hyun_sutyle, 인물 얼굴과 대화 자막 높이 분리 https://www.instagram.com/hyun_sutyle/reel/Df4PInphLQl/
+- adidaskr, 제품마다 원본 구도를 살린 전환과 브랜드 엔드 카드 https://www.instagram.com/adidaskr/reel/DfyVuFOxVb3/
+- dohyun_streetworkout, 동작과 장비가 보이는 전신 화면 https://www.instagram.com/dohyun_streetworkout/reel/DeEMYtjtNi6/
+선정 후보 목록은 인스팟과 하입나우를 참고했습니다. 공개된 영상에서 프레임 구조를 비교해 제목, 영상, 자막의 배치를 정했습니다.
+https://inspot.studio/hot-reels
+https://www.hypenow.io/contents/2026-11-10_2026-11-13/analysis-report
+Meta 광고의 안전영역 수치는 타이틀과 화면 버튼을 배치하는 비교 기준으로 참고했습니다.
+https://eventsmanager.facebook.com/business/ads-guide/update/video/instagram-reels
+
+편집 구현 참고 자료
+- Auto-Editor: 음량·움직임에 따른 경계와 짧은 쉼 보존. ed80cb2738e15eee751d931b5f63e0cc99707dcf
+https://github.com/WyattBlue/auto-editor
+- Silero VAD: 허용 길이에서 쉼을 기준으로 발화 경계를 고르는 방식. 446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4
+https://github.com/snakers4/silero-vad
+- libass: 제목·자막의 위치, 외곽선, 배경과 현재 단어 강조. 841c52561c39df6767e3948efa8e5307efb11f1f
+https://github.com/libass/libass

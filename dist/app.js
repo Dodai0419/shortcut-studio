@@ -5,43 +5,43 @@ const presets = [
     id: "lecture", group: "education", label: "강의·교육", name: "강의 하이라이트",
     description: "판서와 자료가 보이는 레이아웃", headline: ["복잡한 개념을", "한 문장으로 정리"],
     sample: ["오늘의 ", "핵심 공식", "이에요"], accent: "#a6f36c", fill: "#100e12",
-    top: "24%", bottom: "33%", crop: "center 33%", captionAt: "74%", font: "sans",
+    top: "29.1667%", bottom: "29.1667%", crop: "center 33%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "review", group: "product", label: "패션·리뷰", name: "제품 리뷰",
     description: "원본 비율과 제품 디테일 유지", headline: ["직접 써보니", "달랐던 세 가지"],
     sample: ["이 부분이 ", "제일 편해요", ""], accent: "#8bddfa", fill: "#231919",
-    top: "27%", bottom: "35%", crop: "center 30%", blur: true, captionAt: "74%", font: "sans",
+    top: "33.3333%", bottom: "29.1667%", crop: "center 30%", blur: true, captionAt: "78.125%", font: "sans",
   },
   {
     id: "sports", group: "action", label: "스포츠", name: "스포츠 분석",
     description: "와이드 샷과 핵심 수치 강조", headline: ["승부를 가른", "마지막 한 번의 샷"],
     sample: ["포인트는 ", "거리에", " 있어요"], accent: "#ffd548", fill: "#081c39",
-    top: "25%", bottom: "33%", crop: "center 13%", captionAt: "74%", font: "sans",
+    top: "29.1667%", bottom: "29.1667%", crop: "center 13%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "creator", group: "talk", label: "크리에이터", name: "크리에이터 토크",
-    description: "화자를 화면 가득 담는 세로 컷", headline: ["처음 시작할 때", "알았으면 좋았을 것"],
+    description: "화자를 화면 가득 담는 세로 컷",
     sample: ["성장에는 ", "순서가", " 있어요"], accent: "#58e3d2", fill: "#191826",
-    top: "0%", bottom: "0%", crop: "52% center", captionAt: "65%", font: "sans", full: true,
+    top: "0%", bottom: "0%", crop: "52% center", captionAt: "64.5833%", font: "sans", full: true,
   },
   {
     id: "interview", group: "talk", label: "인터뷰", name: "인터뷰 한 컷",
-    description: "인물 중심 구도와 차분한 명조", headline: ["그 결정을 바꾼", "한마디의 힘"],
+    description: "인물 중심 구도와 차분한 명조",
     sample: ["제게는 ", "전환점", "이었어요"], accent: "#ffd0ab", fill: "#241e20",
-    top: "0%", bottom: "0%", crop: "46% center", captionAt: "65%", font: "serif", full: true,
+    top: "0%", bottom: "0%", crop: "46% center", captionAt: "64.5833%", font: "serif", full: true,
   },
   {
     id: "gaming", group: "action", label: "게임·콘텐츠", name: "게임 하이라이트",
     description: "게임 화면과 UI가 보이는 와이드 컷", headline: ["마지막 10초에", "이렇게 뒤집었다"],
     sample: ["지금이 ", "타이밍", "이에요"], accent: "#bba1ff", fill: "#151023",
-    top: "24%", bottom: "33%", crop: "center 49%", captionAt: "74%", font: "sans",
+    top: "29.1667%", bottom: "29.1667%", crop: "center 49%", captionAt: "78.125%", font: "sans",
   },
   {
     id: "brand", group: "product", label: "브랜드", name: "브랜드 스토리",
     description: "원본과 어울리는 블러 배경", headline: ["매일 손이 가는", "작은 이유"],
     sample: ["자세히 보면 ", "디테일", "이 보여요"], accent: "#ff9f84", fill: "#2c1b1e",
-    top: "23%", bottom: "31%", crop: "center 52%", blur: true, captionAt: "74%", font: "sans",
+    top: "31.25%", bottom: "29.1667%", crop: "center 52%", blur: true, captionAt: "78.125%", font: "sans",
   },
 ];
 
@@ -60,7 +60,17 @@ const captionFonts = {
   serif: '"Noto Serif KR", "Nanum Myeongjo", "Batang", serif',
   mono: '"D2Coding", "Courier New", monospace',
 };
+const captionRecommendations = {
+  lecture: { size: "medium", style: "boxed", highlight: true },
+  review: { size: "medium", style: "outline", highlight: true },
+  sports: { size: "large", style: "boxed", highlight: true },
+  creator: { position: "lower", size: "medium", style: "outline", highlight: true },
+  interview: { position: "center", size: "medium", style: "outline", highlight: false },
+  gaming: { size: "large", style: "boxed", highlight: true },
+  brand: { size: "small", style: "outline", highlight: false },
+};
 const stages = {
+  importing: "vidIQ 원본 불러오는 중",
   loading: "브라우저 영상 도구 준비 중",
   queued: "작업 대기 중",
   probe: "원본 영상 확인 중",
@@ -74,19 +84,23 @@ const stages = {
 };
 const maxBytes = 250 * 1024 ** 2;
 const maxCount = 20;
-const supportedFileName = /\.(mp4|mov|m4v|mkv|webm|avi)$/i;
+const supportedFileName = /\.(mp4|mov|m4v|mkv|webm)$/i;
 const byId = (id) => document.getElementById(id);
 const view = Object.fromEntries([
   "format-list", "format-filters", "selected-format", "settings-form", "job-fields", "source-input",
   "source-tabs", "source-tab-file", "source-tab-youtube", "source-panel-file", "source-panel-youtube", "youtube-url",
+  "vidiq-source-details", "vidiq-source-url", "vidiq-source-pick",
   "source-drop", "source-pick", "source-remove", "sample-pick", "picked-file", "picked-name",
   "picked-size", "clip-count", "count-down", "count-up", "captions", "caption-options", "caption-details",
+  "duration-min", "duration-max",
+  "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-reset", "form-error", "generate", "generate-label",
+  "audio-language", "caption-reset", "caption-fit-status", "video-headline", "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-reopen", "file-output-note", "result-notice", "result-empty",
   "result-empty-text", "result-list", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
+const durationInputs = [view["duration-min"], view["duration-max"]];
 
 const state = {
   preset: presets[0],
@@ -128,9 +142,11 @@ function createFormat(preset) {
     element("span", "poster-category", preset.label), element("span", "poster-check", "✓"),
   );
 
-  const headline = element("span", "poster-headline");
-  headline.append(...preset.headline.map((line) => element("span", "", line)));
-  poster.append(headline);
+  if (preset.headline) {
+    const headline = element("span", "poster-headline");
+    headline.append(...preset.headline.map((line) => element("span", "", line)));
+    poster.append(headline);
+  }
 
   const captions = element("span", "poster-captions");
   const chunk = element("span");
@@ -184,13 +200,17 @@ function selectPreset(preset) {
   resetCaptionStyle();
 }
 
-function resetCaptionStyle() {
+function resetCaptionStyle(announce = false) {
+  const recommendation = captionRecommendations[state.preset.id];
   state.accent = state.preset.accent;
-  view["caption-position"].value = "auto";
+  view["caption-position"].value = recommendation.position || "auto";
   view["caption-font"].value = state.preset.font;
-  view["caption-size"].value = "medium";
-  view["caption-style"].value = "outline";
-  view["caption-highlight"].checked = true;
+  view["caption-size"].value = recommendation.size;
+  view["caption-style"].value = recommendation.style;
+  view["caption-highlight"].checked = recommendation.highlight;
+  const status = view["caption-fit-status"];
+  status.hidden = !announce;
+  status.textContent = announce ? `${state.preset.name}에 맞춰 적용했어요. 이번 요청의 모든 쇼츠에 사용됩니다.` : "";
   updateCaptionStyle();
 }
 
@@ -236,6 +256,10 @@ function initGallery() {
     formatButtons.get(nextPreset.id).focus();
   });
 
+  const updateManualCaptionStyle = () => {
+    view["caption-fit-status"].hidden = true;
+    updateCaptionStyle();
+  };
   for (const [accent, name] of colors) {
     const button = element("button", "swatch");
     button.type = "button";
@@ -245,7 +269,7 @@ function initGallery() {
     button.append(element("span", "", "✓"));
     button.addEventListener("click", () => {
       state.accent = accent;
-      updateCaptionStyle();
+      updateManualCaptionStyle();
     });
     swatchButtons.set(accent, button);
     view["caption-swatches"].append(button);
@@ -259,15 +283,15 @@ function initGallery() {
   input.setAttribute("aria-label", "강조색 직접 선택");
   input.addEventListener("input", () => {
     state.accent = input.value;
-    updateCaptionStyle();
+    updateManualCaptionStyle();
   });
   custom.append(input);
   view["caption-swatches"].append(custom);
 
   for (const id of ["caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight", "captions"]) {
-    view[id].addEventListener("change", updateCaptionStyle);
+    view[id].addEventListener("change", updateManualCaptionStyle);
   }
-  view["caption-reset"].addEventListener("click", resetCaptionStyle);
+  view["caption-reset"].addEventListener("click", () => resetCaptionStyle(true));
   resetCaptionStyle();
 }
 
@@ -298,7 +322,7 @@ function updateSource() {
 function setSource(file) {
   if (state.busy || !file) return;
   if (!supportedFileName.test(file.name)) {
-    setError("MP4, MOV, M4V, MKV, WebM 또는 AVI 영상을 선택해 주세요.");
+    setError("MP4, MOV, M4V, MKV 또는 WebM 영상을 선택해 주세요.");
     return;
   }
   if (file.size < 12 || file.size > maxBytes) {
@@ -316,6 +340,7 @@ function setSourceMode(mode) {
   if (mode === state.sourceMode) return;
   state.sourceMode = mode;
   view["file-output-note"].hidden = mode !== "file";
+  view["vidiq-source-details"].hidden = mode !== "youtube";
   view["chat-reopen"].hidden = true;
   updateCaptionStyle();
   updateCount();
@@ -359,6 +384,81 @@ function canonicalYoutubeUrl(value) {
   }
   return videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId)
     ? `https://www.youtube.com/watch?v=${videoId}` : null;
+}
+
+async function loadVidiqSource() {
+  if (state.busy) return;
+  const input = view["vidiq-source-url"];
+  let url;
+  try {
+    url = new URL(input.value.trim());
+    const signed = url.searchParams.has("X-Goog-Signature") ||
+      (url.searchParams.has("Signature") && url.searchParams.has("GoogleAccessId"));
+    if (url.origin !== "https://storage.googleapis.com" || url.username || url.password || url.hash || !signed) {
+      throw new Error("Invalid signed URL");
+    }
+  } catch {
+    setError("vidIQ에서 받은 임시 원본 다운로드 링크 전체를 붙여 넣어 주세요.");
+    input.focus();
+    return;
+  }
+
+  setError("");
+  setBusy(true);
+  progress("importing", 0);
+  let file;
+  try {
+    const response = await fetch(url, {
+      credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
+      signal: AbortSignal.timeout(180_000),
+    });
+    if (!response.ok || !response.body) {
+      throw new Error("원본을 불러올 수 없어요. ChatGPT에서 다운로드 링크를 다시 받아 주세요.");
+    }
+    const length = Number(response.headers.get("Content-Length"));
+    const limitMessage = "브라우저에서 최대 250 MB의 영상을 편집할 수 있어요. 큰 파일은 ChatGPT에서 요청을 이어가 주세요.";
+    if (length > maxBytes) {
+      await response.body.cancel();
+      throw new Error(limitMessage);
+    }
+    const reader = response.body.getReader();
+    const chunks = [];
+    let received = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        received += value.byteLength;
+        if (received > maxBytes) {
+          await reader.cancel();
+          throw new Error(limitMessage);
+        }
+        chunks.push(value);
+        if (length) progress("importing", Math.min(99, received * 100 / length));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const video = new File(chunks, "vidIQ-원본.mp4", { type: "video/mp4" });
+    const header = new Uint8Array(await video.slice(0, 12).arrayBuffer());
+    if (header.length < 12 || String.fromCharCode(...header.slice(4, 8)) !== "ftyp") {
+      throw new Error("이 링크에서 편집할 수 있는 MP4 원본을 확인하지 못했어요.");
+    }
+    file = video;
+    input.value = "";
+  } catch (error) {
+    setError(error.name === "TimeoutError" ? "원본을 받는 데 시간이 오래 걸렸어요. 원본을 저장해서 파일 업로드로 넣어 주세요."
+      : error instanceof TypeError ? "이 링크를 브라우저에서 열 수 없어요. 원본을 저장해서 파일 업로드로 넣어 주세요."
+      : error.message);
+  } finally {
+    view["progress-box"].hidden = true;
+    setBusy(false);
+  }
+  if (file) {
+    setSourceMode("file");
+    setSource(file);
+    view.generate.focus();
+  }
 }
 
 async function loadSample() {
@@ -409,6 +509,13 @@ function initSource() {
     view["youtube-url"].removeAttribute("aria-invalid");
     setError("");
   });
+  view["vidiq-source-pick"].addEventListener("click", loadVidiqSource);
+  view["vidiq-source-url"].addEventListener("input", () => setError(""));
+  view["vidiq-source-url"].addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    loadVidiqSource();
+  });
 
   view["source-pick"].addEventListener("click", () => view["source-input"].click());
   view["source-input"].addEventListener("change", () => {
@@ -453,6 +560,22 @@ function validCount() {
   return Number.isInteger(value) && value >= 0 && value <= maxCount ? value : null;
 }
 
+function readDurationRange() {
+  const [minInput, maxInput] = durationInputs;
+  const minDuration = minInput.valueAsNumber;
+  const maxDuration = maxInput.valueAsNumber;
+  const outOfRange = durationInputs.find((field) => !field.validity.valid);
+  const invalidField = outOfRange || (minDuration > maxDuration ? maxInput : null);
+  if (invalidField) {
+    invalidField.setAttribute("aria-invalid", "true");
+    setError(outOfRange ? "최소·최대 길이를 5~90초 사이의 정수로 입력해 주세요."
+      : "최대 길이는 최소 길이 이상이어야 해요.");
+    invalidField.focus();
+    return null;
+  }
+  return { minDuration, maxDuration };
+}
+
 function updateCount() {
   const count = validCount();
   view["count-down"].disabled = count === 0;
@@ -462,7 +585,7 @@ function updateCount() {
   } else if (count === 0) {
     view["generate-label"].textContent = "0개 선택 적용";
   } else if (state.sourceMode === "youtube") {
-    view["generate-label"].textContent = "ChatGPT에서 생성 요청";
+    view["generate-label"].textContent = "ChatGPT에서 vidIQ 가져오기";
   } else {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
@@ -478,6 +601,7 @@ function nudgeCount(amount) {
 function setBusy(busy) {
   state.busy = busy;
   view["job-fields"].disabled = busy;
+  view["source-options"].disabled = busy;
   view["caption-options"].disabled = busy;
   view.generate.disabled = busy;
   for (const button of formatButtons.values()) button.disabled = busy;
@@ -507,7 +631,7 @@ function clearResults() {
   resultUrls.clear();
 }
 
-function requestInChat(youtubeUrl, count, duration) {
+function requestInChat(youtubeUrl, count, { minDuration, maxDuration }) {
   const configured = document.querySelector('meta[name="shortcut-chat-route"]').content;
   const target = new URL(configured || "https://chatgpt.com/");
   const position = { auto: "포맷 기본", lower: "아래", center: "가운데", upper: "위" };
@@ -519,6 +643,7 @@ function requestInChat(youtubeUrl, count, duration) {
   const captionStyle = view["caption-style"].value === "boxed" ? "어두운 배경" : "외곽선";
   const highlight = view["caption-highlight"].checked ? "켜기" : "끄기";
   const language = view["audio-language"].selectedOptions[0].text;
+  const headline = view["video-headline"].value.trim();
   const captionSettings = view.captions.checked
     ? `자동 자막은 켜고 ${captionPosition} 배치, ${captionFont}, ${captionSize}, ${captionStyle}, 강조색 ${state.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}로 설정해 주세요.`
     : "자동 자막은 꺼 주세요.";
@@ -526,15 +651,20 @@ function requestInChat(youtubeUrl, count, duration) {
     "공개 YouTube 원본",
     youtubeUrl,
     "이 영상은 편집·다운로드 권한이 있습니다.",
-    "vidIQ의 YouTube 가져오기를 사용해 원본을 받고 쇼트컷에서 쇼츠를 만들어 주세요.",
-    `${state.preset.name} 포맷(${state.preset.id})으로 ${count}개를 선택하고 클립당 목표 길이는 ${duration}초로 설정해 주세요.`,
+    "vidIQ의 YouTube 가져오기 기능으로 편집용 원본을 가져오고 완료를 확인해 주세요.",
+    "쇼트컷 영상 처리 환경을 사용할 수 있으면, vidIQ로 받은 파일을 쇼트컷 렌더러에 전달해 주세요. vidIQ는 원본 가져오기에만 사용해 주세요.",
+    `${state.preset.name} 포맷(${state.preset.id})으로 ${count}개를 만들고, 각 클립 길이는 최소 ${minDuration}초부터 최대 ${maxDuration}초 범위로 맞춰 주세요.`,
+    "내용이 하나로 이어지는 구간을 고르고 주제가 바뀌기 전, 문장이나 장면이 자연스럽게 끝나는 지점에서 잘라 주세요. 길이를 채우려고 무음이나 무관한 장면을 덧붙이지 마세요. 범위에 맞는 구간이 부족하면 가능한 개수와 그 이유를 알려 주세요.",
+    "이 요청에서 만드는 모든 쇼츠에 동일한 포맷과 자막 스타일을 적용해 주세요.",
+    ...(headline ? [`사용자가 입력한 상단 제목은 ${JSON.stringify(headline)}입니다. 모든 결과에 이 제목을 사용해 주세요.`] : []),
     captionSettings,
-    "결과를 이 대화에서 내려받을 수 있는 9:16 MP4 파일로 제공해 주세요.",
+    "편집이 가능하면 내려받을 수 있는 9:16 MP4를 제공해 주세요. 쇼트컷 실행 환경을 사용할 수 없다면 vidIQ의 임시 원본 다운로드 주소를 알려 주세요. 사용자가 쇼트컷의 ‘vidIQ에서 받은 원본 링크’에 붙여 넣어 편집할 수 있습니다.",
   ].join("\n");
   target.searchParams.set("q", prompt);
   const link = view["chat-reopen"];
   link.href = target.href;
   link.hidden = false;
+  view["vidiq-source-details"].open = true;
   window.open(target.href, "_blank", "noopener,noreferrer");
 }
 
@@ -635,7 +765,8 @@ async function submitJob(event) {
     return;
   }
 
-  const duration = Number(view["settings-form"].querySelector('[name="duration"]:checked').value);
+  const durationRange = readDurationRange();
+  if (!durationRange) return;
   if (state.sourceMode === "youtube") {
     const input = view["youtube-url"];
     const youtubeUrl = canonicalYoutubeUrl(input.value);
@@ -647,7 +778,7 @@ async function submitJob(event) {
       return;
     }
     view["progress-box"].hidden = true;
-    requestInChat(youtubeUrl, count, duration);
+    requestInChat(youtubeUrl, count, durationRange);
     return;
   }
 
@@ -666,8 +797,9 @@ async function submitJob(event) {
     const result = await renderBrowserClips(state.source, {
       preset: state.preset.id,
       count,
-      duration,
+      ...durationRange,
       resolution: 720,
+      headline: view["video-headline"].value.trim(),
       onProgress: progress,
     });
     progress("done", 100);
@@ -700,6 +832,13 @@ view["clip-count"].addEventListener("input", () => {
   setError("");
   updateCount();
 });
+for (const field of durationInputs) {
+  field.addEventListener("input", () => {
+    if (!durationInputs.some((input) => input.hasAttribute("aria-invalid"))) return;
+    for (const input of durationInputs) input.removeAttribute("aria-invalid");
+    setError("");
+  });
+}
 view["settings-form"].addEventListener("submit", submitJob);
 view["guide-open"].addEventListener("click", () => view.guide.showModal());
 view.guide.addEventListener("click", (event) => {
