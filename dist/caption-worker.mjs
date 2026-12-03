@@ -1,41 +1,125 @@
 const TRANSFORMERS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/";
-const MODEL = "Xenova/whisper-tiny";
-const MODEL_REVISION = "5332fcc35e32a33b86612b9a57a89be7906102b1";
-const MODEL_BYTES = 43_700_000;
+const ONNX_RUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/ort.webgpu.min.mjs";
+const SILERO = "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx";
+const PROFILES = {
+  quality: {id: "Xenova/whisper-base", revision: "64da57285918e20ea79ea5c88eed7197933abaa8", bytes: 79_800_000},
+  fast: {id: "Xenova/whisper-tiny", revision: "5332fcc35e32a33b86612b9a57a89be7906102b1", bytes: 43_700_000},
+};
 const SAMPLE_RATE = 16_000;
+const VAD_STEP = 512;
+const VAD_CONTEXT = 64;
+const VAD_END_GAP = .24 * SAMPLE_RATE;
+const VAD_MIN_CONFIDENT = .256 * SAMPLE_RATE;
 
-let modelPromise;
-let detectedLanguage;
+let vadPromise;
+let speechModelPromise;
 
-function loadModel() {
-  if (modelPromise) return modelPromise;
-  modelPromise = (async () => {
+function progress(stage, fields = {}) {
+  self.postMessage({type: "progress", stage, ...fields});
+}
+
+function loadVAD() {
+  vadPromise ??= (async () => {
+    const {env, InferenceSession, Tensor} = await import(ONNX_RUNTIME);
+    env.wasm.numThreads = 1;
+    env.wasm.wasmPaths = TRANSFORMERS;
+    const session = await InferenceSession.create(SILERO, {executionProviders: ["wasm"]});
+    return {session, Tensor};
+  })();
+  return vadPromise;
+}
+
+async function detectSpeech(pcm) {
+  progress("detecting-speech", {progress: 0});
+  const {session, Tensor} = await loadVAD();
+  const frame = new Float32Array(VAD_CONTEXT + VAD_STEP);
+  const input = new Tensor("float32", frame, [1, frame.length]);
+  const sr = new Tensor("int64", BigInt64Array.of(BigInt(SAMPLE_RATE)), []);
+  let state = new Tensor("float32", new Float32Array(256), [2, 1, 128]);
+  const spans = [];
+  let start = -1;
+  let lastSpeech = 0;
+  let confident = 0;
+
+  function closeSpan() {
+    if (start >= 0 && confident >= VAD_MIN_CONFIDENT) spans.push([start, lastSpeech]);
+    start = -1;
+    confident = 0;
+  }
+
+  try {
+    for (let offset = 0; offset < pcm.length; offset += VAD_STEP) {
+      const end = Math.min(pcm.length, offset + VAD_STEP);
+      frame.copyWithin(0, VAD_STEP);
+      frame.fill(0, VAD_CONTEXT);
+      frame.set(pcm.subarray(offset, end), VAD_CONTEXT);
+      const {output, stateN} = await session.run({input, sr, state});
+      state.dispose();
+      state = stateN;
+      const probability = output.data[0];
+      output.dispose();
+      if (probability >= .58) {
+        if (start < 0) start = offset;
+        confident += end - offset;
+        lastSpeech = end;
+      } else if (start >= 0 && probability >= .35) {
+        lastSpeech = end;
+      } else if (start >= 0 && end - lastSpeech >= VAD_END_GAP) {
+        closeSpan();
+      }
+      if (offset && offset % (VAD_STEP * 96) === 0) {
+        progress("detecting-speech", {progress: Math.floor(offset / pcm.length * 100)});
+      }
+    }
+    closeSpan();
+    progress("detecting-speech", {progress: 100});
+    return spans;
+  } finally {
+    state.dispose();
+    input.dispose();
+    sr.dispose();
+  }
+}
+
+function speechBlocks(spans, length) {
+  const blocks = [];
+  for (const [start, end] of spans) {
+    const paddedStart = Math.max(0, start - .16 * SAMPLE_RATE);
+    const paddedEnd = Math.min(length, end + .20 * SAMPLE_RATE);
+    const previous = blocks.at(-1);
+    if (previous && paddedStart - previous[1] <= 1.5 * SAMPLE_RATE) previous[1] = paddedEnd;
+    else blocks.push([paddedStart, paddedEnd]);
+  }
+  return blocks;
+}
+
+function loadSpeechModel(profile) {
+  speechModelPromise ??= (async () => {
+    const {id, revision, bytes} = PROFILES[profile];
     const files = new Map();
-    self.postMessage({type: "progress", stage: "loading-model", progress: 0});
+    progress("loading-model", {progress: 0});
     const {env, pipeline, Tensor} = await import(`${TRANSFORMERS}transformers.min.js`);
     env.allowLocalModels = false;
     env.useBrowserCache = typeof caches !== "undefined";
     env.backends.onnx.wasm.numThreads = 1;
     env.backends.onnx.wasm.wasmPaths = TRANSFORMERS;
-
-    const model = await pipeline("automatic-speech-recognition", MODEL, {
-      revision: MODEL_REVISION,
+    const model = await pipeline("automatic-speech-recognition", id, {
+      revision,
       device: "wasm",
       dtype: "q8",
       progress_callback(event) {
         if (event.status !== "progress" || !Number.isFinite(event.loaded)) return;
         files.set(event.file, event.loaded);
-        const bytes = [...files.values()].reduce((total, value) => total + value, 0);
-        self.postMessage({
-          type: "progress", stage: "loading-model", file: event.file,
-          progress: Math.min(97, Math.floor(bytes / MODEL_BYTES * 97)),
-        });
+        const loaded = [...files.values()].reduce((total, value) => total + value, 0);
+        progress("loading-model", {file: event.file, progress: Math.min(97, Math.floor(loaded / bytes * 97))});
       },
     });
-    self.postMessage({type: "progress", stage: "loading-model", progress: 100});
-    return {model, Tensor};
+    const outputNames = model.model.sessions.decoder_model_merged.outputNames;
+    const wordTiming = profile === "quality" && outputNames.some(name => name.startsWith("cross_attentions."));
+    progress("loading-model", {progress: 100, wordTiming});
+    return {model, Tensor, wordTiming};
   })();
-  return modelPromise;
+  return speechModelPromise;
 }
 
 async function detectLanguage(model, Tensor, pcm) {
@@ -63,43 +147,119 @@ async function detectLanguage(model, Tensor, pcm) {
   }
 }
 
-function toCues(result, duration) {
-  const chunks = Array.isArray(result.chunks) && result.chunks.length
-    ? result.chunks : [{timestamp: [0, duration], text: result.text}];
+function normalizeText(value) {
+  const text = String(value || "").replace(/\s+/gu, " ").trim();
+  // Whisper can output non-speech descriptions even when transcription is requested.
+  return /^(?:(?:\[[^\[\]]+\]|\([^()]+\)|【[^【】]+】)\s*)+[.!。]?$/u.test(text) ? "" : text;
+}
+
+function overlapsSpeech(start, end, spans) {
+  const left = start * SAMPLE_RATE;
+  const right = end * SAMPLE_RATE;
+  return spans.some(([from, to]) => Math.min(to, right) - Math.max(from, left) >= Math.min(.13 * SAMPLE_RATE, (right - left) * .45));
+}
+
+function sentenceCues(chunks, offset, duration, spans) {
   const cues = [];
   for (const [index, chunk] of chunks.entries()) {
-    const text = String(chunk.text || "").replace(/\s+/g, " ").trim();
-    if (!text) continue;
-    const start = Math.max(0, Math.min(duration, chunk.timestamp?.[0] ?? 0));
+    const text = normalizeText(chunk.text);
+    if (!text || !Number.isFinite(chunk.timestamp?.[0])) continue;
+    const start = offset + Math.max(0, Math.min(duration, chunk.timestamp[0]));
     const following = chunks[index + 1]?.timestamp?.[0];
-    const end = Math.min(duration, chunk.timestamp?.[1] ?? following ?? duration);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end - start < 0.04) continue;
-    cues.push({start, end, text});
+    const end = offset + Math.min(duration, chunk.timestamp[1] ?? following ?? duration);
+    if (Number.isFinite(end) && end - start >= .04 && overlapsSpeech(start, end, spans)) {
+      cues.push({start, end, text});
+    }
+  }
+  return cues;
+}
+
+function wordCues(chunks, offset, duration, spans) {
+  const words = [];
+  for (const chunk of chunks) {
+    if (!chunk.timestamp?.every(Number.isFinite) || chunk.timestamp.length !== 2) continue;
+    const text = normalizeText(chunk.text);
+    const start = offset + Math.max(0, chunk.timestamp[0]);
+    const end = offset + Math.min(duration, chunk.timestamp[1]);
+    if (text && end > start) words.push({text, start, end, timing: "model"});
+  }
+  const cues = [];
+  let phrase = [];
+  let characters = 0;
+  function finishPhrase() {
+    if (!phrase.length) return;
+    const start = phrase[0].start;
+    const end = phrase.at(-1).end;
+    const text = normalizeText(phrase.map(word => word.text).join(" "));
+    if (text && overlapsSpeech(start, end, spans)) cues.push({start, end, text, words: phrase});
+    phrase = [];
+    characters = 0;
+  }
+  for (const word of words) {
+    if (phrase.length && (characters + word.text.length > 33 || phrase.length >= 7 ||
+      word.start - phrase.at(-1).end > .55 || word.end - phrase[0].start > 3.6)) finishPhrase();
+    phrase.push(word);
+    characters += word.text.length + 1;
+  }
+  finishPhrase();
+  return cues;
+}
+
+async function recognize(pcm, spans, profile, language) {
+  const blocks = speechBlocks(spans, pcm.length);
+  const {model, Tensor, wordTiming} = await loadSpeechModel(profile);
+  progress("transcribing", {progress: 0});
+  let selected = language;
+  if (!selected || selected === "auto") {
+    const longest = blocks.reduce((best, block) => block[1] - block[0] > best[1] - best[0] ? block : best);
+    selected = await detectLanguage(model, Tensor, pcm.subarray(...longest));
+  }
+  const cues = [];
+  for (const [index, [start, end]] of blocks.entries()) {
+    const audio = pcm.subarray(start, end);
+    const completed = Math.round(index / blocks.length * 100);
+    let tokens = 0;
+    const streamer = {
+      put() {
+        if (++tokens % 16 === 0) progress("transcribing", {progress: completed});
+      },
+      end() {},
+    };
+    const options = {
+      task: "transcribe", language: selected, chunk_length_s: 25, stride_length_s: 4,
+      no_repeat_ngram_size: 4, max_new_tokens: Math.ceil(Math.min(25, audio.length / SAMPLE_RATE) * 10 + 20),
+      streamer,
+    };
+    let result = await model(audio, {...options, return_timestamps: wordTiming ? "word" : true});
+    if (!normalizeText(result.text)) {
+      progress("transcribing", {progress: Math.round((index + 1) / blocks.length * 100)});
+      continue;
+    }
+    if (wordTiming && result.chunks?.length && result.chunks.some(chunk => chunk.timestamp?.every(Number.isFinite))) {
+      cues.push(...wordCues(result.chunks, start / SAMPLE_RATE, audio.length / SAMPLE_RATE, spans));
+    } else {
+      if (wordTiming) result = await model(audio, {...options, return_timestamps: true});
+      cues.push(...sentenceCues(result.chunks || [], start / SAMPLE_RATE, audio.length / SAMPLE_RATE, spans));
+    }
+    progress("transcribing", {progress: Math.round((index + 1) / blocks.length * 100)});
   }
   return cues.sort((left, right) => left.start - right.start);
 }
 
 self.addEventListener("message", async ({data}) => {
-  const {type, pcm, language} = data;
+  const {type, pcm, language, profile} = data;
   if (type !== "transcribe") return;
+  let code = "vad-unavailable";
   try {
-    if (pcm.length < SAMPLE_RATE / 6 || !pcm.some(value => Math.abs(value) > 0.00005)) {
+    if (pcm.length < SAMPLE_RATE / 6 || !pcm.some(value => Math.abs(value) > .00005)) {
       self.postMessage({type: "result", cues: []});
       return;
     }
-    const {model, Tensor} = await loadModel();
-    self.postMessage({type: "progress", stage: "transcribing"});
-    const selected = language && language !== "auto"
-      ? language : (detectedLanguage ??= await detectLanguage(model, Tensor, pcm));
-    const result = await model(pcm, {
-      task: "transcribe",
-      language: selected,
-      return_timestamps: true,
-      chunk_length_s: 25,
-      stride_length_s: 4,
-    });
-    self.postMessage({type: "result", cues: toCues(result, pcm.length / SAMPLE_RATE)});
+    const spans = await detectSpeech(pcm);
+    code = "asr-unavailable";
+    const cues = spans.length ? await recognize(pcm, spans, profile, language) : [];
+    self.postMessage({type: "result", cues});
   } catch (error) {
-    self.postMessage({type: "failed", detail: String(error?.message || error)});
+    self.postMessage({type: "failed", code, detail: String(error?.message || error)});
   }
 });

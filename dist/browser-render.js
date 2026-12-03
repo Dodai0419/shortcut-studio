@@ -1,31 +1,39 @@
-import { renderLocalShorts } from './hosted-media.mjs';
+import { prepareLocalShorts, renderDraftShorts, renderLocalShorts } from './hosted-media.mjs';
+export { sourceFingerprint as fingerprintBrowserSource } from './hosted-media.mjs';
 
 const MAX_BYTES = 250 * 1024 * 1024;
 
-/** Render device-local, browser-decodable video as independently downloadable 9:16 MP4 clips. */
-export async function renderBrowserClips(file, {
-  preset, count, duration, minDuration, maxDuration, resolution = 720, headline = '', showHeadline = true,
-  autoCaptions = false, language = 'auto', captionStyle = {}, onProgress = () => {},
-} = {}) {
-  if (count === 0) {
-    if (minDuration !== undefined || maxDuration !== undefined) {
-      await renderLocalShorts(null, { count, minDuration, maxDuration });
-    }
-    onProgress('done', 100);
-    return { clips: [], warnings: [], source: null, captions: false, selection: 'skipped' };
-  }
+function checkFile(file) {
   if (!(file instanceof Blob) || !file.size) throw new Error('영상 파일을 선택해 주세요.');
   if (file.size > MAX_BYTES) throw new Error('브라우저에서 최대 250MB의 영상 파일을 처리할 수 있습니다.');
   if (!('VideoEncoder' in globalThis) || !('VideoDecoder' in globalThis)) {
     throw new Error('동영상을 처리하려면 WebCodecs를 지원하는 최신 Chrome 또는 Edge에서 열어 주세요.');
   }
-  const result = await renderLocalShorts(file, {
-    preset, count, duration, minDuration, maxDuration, resolution, headline, showHeadline,
-    autoCaptions, language, captionStyle, onProgress,
-  });
+}
+
+function asBrowserResult(result) {
   return {
     ...result,
     selection: result.selection === 'uniform' ? 'distributed' : result.selection,
     clips: result.clips.map(({ file: blob, poster: thumbnail, ...clip }) => ({ ...clip, blob, thumbnail })),
   };
+}
+
+/** Analyze the original once, returning an editable subtitle draft. */
+export async function prepareBrowserClips(file, options = {}) {
+  if (options.count !== 0) checkFile(file);
+  const draft = await prepareLocalShorts(file,{showHeadline:true,autoCaptions:true,...options});
+  return {...draft,selection:draft.selection === 'uniform' ? 'distributed' : draft.selection};
+}
+
+/** Use the approved revision for both captions burned into the MP4 and the SRT file. */
+export async function renderReviewedClips(file,draft,{onProgress} = {}) {
+  if (draft?.clips?.length) checkFile(file);
+  return asBrowserResult(await renderDraftShorts(file,draft,{onProgress}));
+}
+
+/** Compatible fast path for jobs that do not request caption review. */
+export async function renderBrowserClips(file,options = {}) {
+  if (options.count !== 0) checkFile(file);
+  return asBrowserResult(await renderLocalShorts(file,{showHeadline:true,...options}));
 }

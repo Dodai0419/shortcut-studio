@@ -164,7 +164,9 @@
                   <label>크기<select id="caption-size"><option value="small">작게</option><option value="medium">보통</option><option value="large">크게</option></select></label>
                   <label>자막 테두리<select id="caption-style"><option value="outline">그림자·외곽선</option><option value="boxed">어두운 배경</option></select></label>
                   <label>음성 언어<select id="audio-language"><option value="auto">자동 감지</option><option value="ko">한국어</option><option value="en">영어</option><option value="ja">일본어</option><option value="zh">중국어</option></select></label>
+                  <label>음성 인식<select id="caption-profile"><option value="fast" selected>빠른 초안</option><option value="quality">고정밀 초안</option></select></label>
                 </div>
+                <p class="input-note">첫 사용 때 음성 인식 모델을 내려받아요.</p>
                 <label class="check-label"><input type="checkbox" id="caption-highlight" checked> 자막 강조</label>
               </div>
             </details>
@@ -174,6 +176,7 @@
           <p class="form-error" id="form-error" hidden role="alert"></p>
           <button class="primary-button" type="submit" id="generate"><span class="icon icon-sparkles" aria-hidden="true">✦</span><span id="generate-label">이 대화용 요청 복사</span></button>
           <p class="input-note mode-note" id="file-output-note" hidden>현재 편집 설정으로 브라우저에서 720×1280 MP4를 만들어요.</p>
+          <button class="text-button restore-review" type="button" id="restore-review" hidden>이 원본의 저장된 검토본 열기</button>
           <div class="chat-request" id="chat-request" hidden>
             <p class="input-note" id="chat-request-status" role="status" aria-live="polite"></p>
             <textarea id="chat-request-text" aria-label="쇼츠 생성 요청문" rows="4" readonly></textarea>
@@ -248,6 +251,67 @@
     </div>
   </main>
 
+  <dialog id="caption-review" class="caption-review" aria-labelledby="caption-review-title">
+    <header class="caption-review-header">
+      <div>
+        <h2 id="caption-review-title">자막 초안 검토</h2>
+        <p class="input-note">원본을 들으며 자막을 고치고, 각 클립을 확인한 뒤 MP4를 만드세요.</p>
+      </div>
+      <button type="button" class="icon-button" data-review="close" aria-label="자막 검토 화면 닫기">×</button>
+    </header>
+
+    <fieldset data-review="fields" class="review-fields">
+      <div class="review-layout">
+        <section class="review-preview" aria-label="원본 영상과 파형">
+          <label class="review-clip-label">검토할 클립<select data-review="clip"></select></label>
+          <p class="input-note review-time" data-review="clip-time"></p>
+          <div class="review-player">
+            <video data-review="video" controls playsinline preload="metadata" aria-label="원본 영상"></video>
+            <p class="review-overlay" data-review="overlay" aria-hidden="true" hidden></p>
+          </div>
+          <p class="input-note" data-review="preview-error" hidden></p>
+          <canvas data-review="waveform" class="review-waveform" role="img" aria-label="선택 클립 원본 오디오 파형" hidden></canvas>
+          <label class="review-seek">
+            <span>클립 재생 위치</span><output data-review="seek-time"></output>
+            <input data-review="seek" type="range" min="0" max="0" value="0" step="0.01" aria-label="클립 재생 위치">
+          </label>
+        </section>
+
+        <section class="review-editor" aria-labelledby="review-cues-title">
+          <div class="review-editor-heading">
+            <h3 id="review-cues-title">자막 문구와 시간</h3>
+            <div class="review-tools">
+              <button type="button" class="secondary-button" data-review="add">자막 추가</button>
+              <button type="button" class="secondary-button" data-review="load-srt">SRT 가져오기</button>
+              <button type="button" class="secondary-button" data-review="save-srt">SRT 내려받기</button>
+              <input data-review="srt" type="file" accept=".srt,application/x-subrip,text/plain" aria-label="선택한 클립의 SRT 파일" hidden>
+            </div>
+          </div>
+          <p class="input-note">시간은 선택한 클립 시작을 0초로 계산해요.</p>
+          <div class="review-cues" data-review="cues"></div>
+          <label class="review-approve"><input type="checkbox" data-review="approve"><span data-review="approve-label">이 클립의 자막을 확인했어요.</span></label>
+        </section>
+      </div>
+    </fieldset>
+
+    <p class="review-notice input-note" data-review="warning" hidden></p>
+    <p class="review-notice form-error" data-review="error" role="alert" hidden></p>
+    <div class="review-progress" data-review="progress-block" hidden>
+      <p class="input-note" data-review="progress-label" role="status"></p>
+      <progress data-review="progress" max="100" value="0" aria-label="확정 자막 렌더링 진행률"></progress>
+    </div>
+    <footer class="review-footer">
+      <div>
+        <p class="input-note" data-review="status" role="status"></p>
+        <p class="input-note" data-review="storage-status" role="status"></p>
+      </div>
+      <div class="review-footer-actions">
+        <button type="button" class="secondary-button" data-review="save-draft">브라우저에 검토본 저장</button>
+        <button type="button" class="primary-button" data-review="finalize" disabled>확정 자막으로 MP4 만들기</button>
+      </div>
+    </footer>
+  </dialog>
+
   <dialog id="guide" class="guide-dialog" aria-labelledby="guide-title">
     <div class="dialog-heading">
       <h2 id="guide-title">쇼트컷 사용 가이드</h2>
@@ -256,7 +320,7 @@
     <ol class="guide-steps">
       <li><strong>원본 추가</strong><span>YouTube 요청문을 복사해 이 Codex 대화에 붙여 넣거나, 영상 파일을 이 사이트에서 여세요.</span></li>
       <li><strong>포맷과 생성 설정</strong><span>포맷 카드에서 화면 구성을 고르고 생성 개수, 목표 길이, 자막 옵션을 정하세요.</span></li>
-      <li><strong>결과 미리 보기</strong><span>브라우저에서 만든 쇼츠를 재생하고 개별 MP4를 내려받을 수 있습니다.</span></li>
+      <li><strong>자막 검토와 내보내기</strong><span>자동 자막을 켜면 각 클립의 초안을 확인한 뒤 자막을 합성한 MP4를 내려받을 수 있습니다.</span></li>
     </ol>
   </dialog>
 </body>

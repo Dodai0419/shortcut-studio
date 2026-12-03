@@ -80,6 +80,7 @@ const stages = {
   select: "쇼츠 구간 선택 중",
   render: "세로 영상 및 자막 편집 중",
   rendering: "세로 영상 및 자막 편집 중",
+  review: "자막 초안 준비 완료",
   done: "편집 완료",
 };
 const maxBytes = 250 * 1024 ** 2;
@@ -95,12 +96,12 @@ const view = Object.fromEntries([
   "duration-min", "duration-max",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "audio-language", "caption-profile", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
-  "file-output-note", "result-notice", "result-empty",
-  "result-empty-text", "result-list", "guide", "guide-open",
+  "file-output-note", "restore-review", "result-notice", "result-empty",
+  "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
 const durationInputs = [view["duration-min"], view["duration-max"]];
 
@@ -116,6 +117,7 @@ const state = {
 const formatButtons = new Map();
 const swatchButtons = new Map();
 const resultUrls = new Set();
+let pendingReview = null;
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -331,6 +333,7 @@ function updateSource() {
     view["picked-name"].title = source.name;
     view["picked-size"].textContent = humanBytes(source.size);
   }
+  updateCount();
 }
 
 function setSource(file) {
@@ -600,9 +603,13 @@ function updateCount() {
     view["generate-label"].textContent = "0개 선택 적용";
   } else if (state.sourceMode === "youtube") {
     view["generate-label"].textContent = "이 대화용 요청 복사";
+  } else if (view.captions.checked) {
+    view["generate-label"].textContent = count === null ? "자막 초안 만들기" : `쇼츠 ${count}개 자막 초안 만들기`;
   } else {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
+  view["restore-review"].hidden = state.sourceMode !== "file" || !state.source;
+  view["restore-review"].disabled = state.busy;
 }
 
 function nudgeCount(amount) {
@@ -651,6 +658,7 @@ function editingSettings() {
     showHeadline: view["show-headline"].checked,
     autoCaptions: view.captions.checked,
     language: view["audio-language"].value || "auto",
+    profile: view["caption-profile"].value,
     captionStyle: {
       position: view["caption-position"].value,
       font: view["caption-font"].value,
@@ -663,7 +671,7 @@ function editingSettings() {
 }
 
 async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) {
-  const { headline, showHeadline, autoCaptions, captionStyle } = editingSettings();
+  const { headline, showHeadline, autoCaptions, profile, captionStyle } = editingSettings();
   const position = { auto: "포맷 기본", lower: "아래", center: "가운데", upper: "위" };
   const font = { sans: "고딕", serif: "명조", mono: "고정폭" };
   const size = { small: "작게", medium: "보통", large: "크게" };
@@ -671,7 +679,7 @@ async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) 
   const highlight = captionStyle.highlight ? "켜기" : "끄기";
   const language = view["audio-language"].selectedOptions[0].text;
   const captionSettings = autoCaptions
-    ? `자동 자막은 켜고 ${position[captionStyle.position]} 배치, ${font[captionStyle.font]}, ${size[captionStyle.size]}, ${captionBackground}, 강조색 ${captionStyle.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}로 설정해 주세요.`
+    ? `쇼트컷의 로컬 음성 인식으로 ${profile === "quality" ? "고정밀 초안" : "빠른 초안"}을 준비해 주세요. 자막 스타일은 ${position[captionStyle.position]} 배치, ${font[captionStyle.font]}, ${size[captionStyle.size]}, ${captionBackground}, 강조색 ${captionStyle.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}입니다.`
     : "자동 자막은 꺼 주세요.";
   let headlineSettings = "상단 제목은 표시하지 말아 주세요.";
   if (showHeadline) {
@@ -689,7 +697,8 @@ async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) 
     "이 요청에서 만드는 모든 쇼츠에 동일한 포맷과 자막 스타일을 적용해 주세요.",
     headlineSettings,
     captionSettings,
-    "이 대화에서 내려받을 수 있는 세로 9:16 MP4를 제공해 주세요. 편집을 실행할 수 없다면 쇼트컷에서 사용할 vidIQ 원본 다운로드 주소를 알려 주세요.",
+    ...(autoCaptions ? ["자막 초안과 타임코드를 먼저 이 대화에 보여 주세요. 제가 검토한 뒤 확정한 자막으로 세로 9:16 MP4를 렌더링해 주세요."] : ["이 대화에서 내려받을 수 있는 세로 9:16 MP4를 제공해 주세요."]),
+    "편집을 실행할 수 없다면 쇼트컷에서 사용할 vidIQ 원본 다운로드 주소를 알려 주세요.",
   ].join("\n");
   const request = view["chat-request-text"];
   request.value = prompt;
@@ -742,6 +751,7 @@ function resultCard(clip, index) {
   }
   const links = element("div", "result-actions");
   links.append(makeDownload("MP4 다운로드", url, clip.filename));
+  if (clip.srt) links.append(makeDownload("SRT 다운로드", objectUrl(clip.srt), clip.filename.replace(/\.mp4$/i, ".srt")));
   info.append(links);
   card.append(video, info);
   return card;
@@ -761,7 +771,8 @@ function showResults(job) {
   view["result-notice"].hidden = warnings.length === 0;
   view["result-notice"].textContent = warnings.join("\n");
   view["results-description"].textContent = clips.length ?
-    `${job.name || "원본 영상"}에서 만든 쇼츠예요. ${job.captions ? "자동 자막을 담았어요. " : ""}개별 MP4로 받을 수 있어요.` :
+    `${job.name || "원본 영상"}에서 만든 쇼츠예요. ${job.reviewed && job.captions ? "검토한 자막을 넣었어요. " :
+      job.captions ? "자동 자막을 담았어요. " : ""}개별 MP4로 받을 수 있어요.` :
     "완성된 쇼츠를 미리 보고 MP4로 내려받을 수 있어요.";
   view["view-results"].hidden = clips.length === 0;
 }
@@ -782,6 +793,81 @@ function showFailure(message) {
   view["result-empty"].hidden = view["result-list"].childElementCount > 0;
   view["result-empty-text"].textContent = "현재 생성된 쇼츠가 없어요.";
   setError(message);
+}
+
+async function openCaptionDraft(source, renderer, draft, options) {
+  const {createCaptionReview, saveCaptionDraft} = await import("./caption-review.mjs");
+  pendingReview?.editor.destroy();
+  const editor = createCaptionReview(view["caption-review"], source, draft, async (approvedDraft, reviewProgress) => {
+    setBusy(true);
+    try {
+      const result = await renderer.renderReviewedClips(source, approvedDraft, {
+        onProgress(stage, percent) {
+          progress(stage, percent);
+          reviewProgress(stages[stage] || "쇼츠 편집 중", percent);
+        },
+      });
+      pendingReview = null;
+      progress("done", 100);
+      showResults({...result, name: source.name, count: options.count});
+      requestAnimationFrame(() => view["result-list"].scrollIntoView({block: "nearest"}));
+    } catch (error) {
+      view["progress-box"].hidden = true;
+      throw error;
+    } finally {
+      setBusy(false);
+    }
+  }, async snapshot => {
+    const fingerprint = await renderer.fingerprintBrowserSource(source);
+    await saveCaptionDraft(fingerprint, snapshot, options);
+  });
+  pendingReview = {source, settingsKey: JSON.stringify(options), editor};
+  view["progress-box"].hidden = true;
+  if (!view["result-list"].childElementCount) {
+    view["result-empty-text"].textContent = "자막을 검토한 뒤 MP4를 만들면 여기에 표시돼요.";
+  }
+  editor.show();
+}
+
+function restoreDraftSettings(options, preset) {
+  state.preset = preset;
+  const style = options.captionStyle;
+  state.accent = /^#[0-9a-f]{6}$/i.test(style.accent) ? style.accent : preset.accent;
+  const values = {
+    "clip-count": options.count, "duration-min": options.minDuration, "duration-max": options.maxDuration,
+    "video-headline": options.headline, "audio-language": options.language, "caption-profile": options.profile,
+    "caption-position": style.position, "caption-font": style.font, "caption-size": style.size, "caption-style": style.style,
+  };
+  for (const [key, value] of Object.entries(values)) view[key].value = value ?? "";
+  view["show-headline"].checked = options.showHeadline;
+  view.captions.checked = options.autoCaptions;
+  view["caption-highlight"].checked = style.highlight;
+  updateCaptionStyle();
+}
+
+async function restoreSavedDraft() {
+  if (state.busy || !state.source || state.sourceMode !== "file") return;
+  const source = state.source;
+  setError("");
+  setBusy(true);
+  try {
+    const [renderer, {loadCaptionDraft}] = await Promise.all([
+      import("./browser-render.js"), import("./caption-review.mjs"),
+    ]);
+    const fingerprint = await renderer.fingerprintBrowserSource(source);
+    const saved = await loadCaptionDraft(fingerprint);
+    const preset = presets.find(item => item.id === saved?.options?.preset);
+    if (!preset) {
+      setError("이 원본 파일에 저장한 검토본이 없어요.");
+      return;
+    }
+    restoreDraftSettings(saved.options, preset);
+    await openCaptionDraft(source, renderer, saved.draft, saved.options);
+  } catch {
+    setError("저장된 검토본을 열지 못했어요. 원본을 확인하거나 새 자막 초안을 만들어 주세요.");
+  } finally {
+    setBusy(false);
+  }
 }
 
 async function submitJob(event) {
@@ -825,22 +911,39 @@ async function submitJob(event) {
     return;
   }
 
+  const source = state.source;
+  const options = {
+    preset: state.preset.id,
+    count,
+    ...durationRange,
+    resolution: 720,
+    ...editingSettings(),
+  };
+  const settingsKey = JSON.stringify(options);
+  if (options.autoCaptions && pendingReview?.source === source && pendingReview.settingsKey === settingsKey) {
+    pendingReview.editor.show();
+    return;
+  }
+
   setBusy(true);
   if (!view["result-list"].childElementCount) showPreparing();
   view["view-results"].hidden = true;
   progress("loading", 0);
   try {
-    const { renderBrowserClips } = await import("./browser-render.js");
-    const result = await renderBrowserClips(state.source, {
-      preset: state.preset.id,
-      count,
-      ...durationRange,
-      resolution: 720,
-      ...editingSettings(),
-      onProgress: progress,
-    });
+    const renderer = await import("./browser-render.js");
+    if (options.autoCaptions) {
+      const draft = await renderer.prepareBrowserClips(source, {...options, onProgress: progress});
+      if (!draft.clips.length) {
+        progress("done", 100);
+        showResults({count, clips: [], warnings: draft.warnings, name: source.name});
+        return;
+      }
+      await openCaptionDraft(source, renderer, draft, options);
+      return;
+    }
+    const result = await renderer.renderBrowserClips(source, {...options, onProgress: progress});
     progress("done", 100);
-    showResults({ ...result, name: state.source.name, count });
+    showResults({ ...result, name: source.name, count });
   } catch (error) {
     const message = /dynamically imported module|module script/i.test(error.message)
       ? "영상 처리 도구를 불러오지 못했어요. 페이지를 새로 열어 다시 시도해 주세요."
@@ -877,7 +980,9 @@ for (const field of durationInputs) {
   });
 }
 view["settings-form"].addEventListener("submit", submitJob);
+view["restore-review"].addEventListener("click", restoreSavedDraft);
 view["settings-form"].addEventListener("input", () => { view["chat-request"].hidden = true; });
+view.captions.addEventListener("change", updateCount);
 view["show-headline"].addEventListener("change", updateFormats);
 view["video-headline"].addEventListener("input", updateFormats);
 view["guide-open"].addEventListener("click", () => view.guide.showModal());

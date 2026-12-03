@@ -2,7 +2,7 @@ import {
   ALL_FORMATS, AudioBufferSink, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
   EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, canEncodeAudio, canEncodeVideo,
 } from "./mediabunny.min.mjs";
-import {captionPhrases, drawCaption, spokenHeadline} from "./caption-layout.mjs";
+import {approveCaptionCues, captionMeasurer, captionPhrases, drawCaption, spokenHeadline} from "./caption-layout.mjs";
 
 const formats = {
   lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
@@ -22,6 +22,22 @@ const HEADSPACE_RECLAIM = 120;
 const OUTPUT_FPS = 30;
 const MAX_ANALYSIS_POINTS = 100;
 const SPEECH_SAMPLE_RATE = 16000;
+const sourceFingerprints = new WeakMap();
+
+export async function sourceFingerprint(source) {
+  if (!sourceFingerprints.has(source)) {
+    const hash = (async () => {
+      const edge = 128 * 1024;
+      const sample = await new Blob([
+        `${source.size}\n${source.type}\n`, source.slice(0,edge), source.slice(-edge),
+      ]).arrayBuffer();
+      const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256",sample));
+      return [...bytes].map(byte => byte.toString(16).padStart(2,"0")).join("");
+    })();
+    sourceFingerprints.set(source,hash);
+  }
+  return sourceFingerprints.get(source);
+}
 
 function fit(ctx, frame, x, y, width, height, mode) {
   const fill = mode === "fill";
@@ -447,11 +463,38 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
   }
 }
 
-/** Process user-provided local video without uploading it. */
-export async function renderLocalShorts(source, {
+function waveformPeaks(samples) {
+  const bins = 120;
+  return Array.from({length:bins},(_, index) => {
+    const from = Math.floor(index * samples.length / bins);
+    const to = Math.floor((index + 1) * samples.length / bins);
+    let peak = 0;
+    for (let i = from; i < to; i++) peak = Math.max(peak,Math.abs(samples[i]));
+    return Math.min(1,peak);
+  });
+}
+
+function captionTime(seconds) {
+  const milliseconds = Math.round(seconds * 1000);
+  const parts = [Math.floor(milliseconds / 3_600_000),Math.floor(milliseconds / 60_000) % 60,Math.floor(milliseconds / 1000) % 60];
+  return parts.map(value => String(value).padStart(2,"0")).join(":") + "," + String(milliseconds % 1000).padStart(3,"0");
+}
+
+export function approvedSrt(cues) {
+  return cues.map(({start,end,text},index) => `${index + 1}\n${captionTime(start)} --> ${captionTime(end)}\n${text}\n`).join("\n");
+}
+
+async function loadCaptionFont(cues, captionStyle) {
+  if (!document.fonts || ["serif","mono"].includes(captionStyle.font)) return;
+  const letters = [...new Set(cues.flatMap(cue => [...cue.text]))].join("");
+  if (letters) await document.fonts.load("700 48px Pretendard",letters).catch(() => {});
+}
+
+/** Analyze the source and create editable, clip-local caption times without encoding an MP4. */
+export async function prepareLocalShorts(source, {
   count, preset = "lecture", duration = 35, resolution = 720, captions = [],
   captionStyle = {}, headline = "", showHeadline, autoCaptions = false, language = "auto",
-  minDuration, maxDuration, onProgress = () => {},
+  profile = "fast", minDuration, maxDuration, onProgress = () => {},
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -459,17 +502,15 @@ export async function renderLocalShorts(source, {
       || minDuration < 5 || maxDuration > 90 || minDuration > maxDuration)) {
     throw new Error("쇼츠 길이는 5~90초 사이의 정수로 입력하고 최소 길이를 최대 길이 이하로 설정해 주세요.");
   }
-  if (!count) return {clips:[], warnings:[], captions:false, selection:"skipped"};
+  if (!count) return {schemaVersion:1,clips:[],warnings:[],captions:false,selection:"skipped",source:null};
   if (!(source instanceof Blob)) throw new Error("원본 동영상을 선택해 주세요.");
   if (!formats[preset] || ![720, 1080].includes(resolution) || (!hasRange && (!Number.isFinite(duration) || duration <= 0))) {
     throw new Error("동영상 출력 설정을 확인해 주세요.");
   }
   const width = resolution;
   const height = width * 16 / 9;
+  const format = formats[preset];
   headline = typeof headline === "string" ? headline.replace(/\s+/gu, " ").trim().slice(0, 110) : "";
-  if (!await canEncodeVideo("avc", {width, height, bitrate: 2_900_000})) {
-    throw new Error("이 브라우저에서 H.264 MP4를 만들 수 없습니다. 최신 Chrome에서 다시 시도해 주세요.");
-  }
   const input = new Input({formats:ALL_FORMATS, source:new BlobSource(source)});
   try {
     onProgress("analyzing", 5);
@@ -480,6 +521,8 @@ export async function renderLocalShorts(source, {
     const total = await track.computeDuration() - origin;
     if (!Number.isFinite(total) || total <= 0) throw new Error("영상 길이를 확인할 수 없습니다.");
     const warnings = [];
+    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions};
+    const sourceInfo = {duration:total,fingerprint:await sourceFingerprint(source)};
     let windows;
     let selection = "uniform";
     if (hasRange) {
@@ -490,7 +533,7 @@ export async function renderLocalShorts(source, {
       if (!available) {
         warnings.push(`원본 영상이 최소 길이 ${minDuration}초보다 짧아 쇼츠를 만들 수 없습니다.`);
         onProgress("done", 100);
-        return {clips:[], warnings, captions:false, selection:"distributed", source:{duration:total}};
+        return {schemaVersion:1,clips:[],warnings,captions:false,selection:"distributed",source:sourceInfo,settings};
       }
       if (available < count) warnings.push(`겹치지 않는 구간에서 ${available}개를 만들 수 있습니다. 요청은 ${count}개였습니다.`);
       const activity = await analyzeActivity(track, audio, origin, frameCount);
@@ -500,29 +543,43 @@ export async function renderLocalShorts(source, {
     } else {
       windows = planWindows(total, count, duration);
     }
-    const format = formats[preset];
-    const plan = await audioPlan(audio, new Mp4OutputFormat());
     const automaticHeadline = showHeadline === true && !headline && format.layout !== "fill";
     let recognized = [];
-    if ((autoCaptions || automaticHeadline) && !captions.length && audio && await audio.canDecode()) {
+    let actualProfile = profile;
+    let recognitionFailed = false;
+    const waveforms = [];
+    const audioDecodable = audio && await audio.canDecode();
+    if ((autoCaptions || automaticHeadline) && !captions.length && audioDecodable) {
       onProgress("transcribing", 8);
       try {
         const {transcribeClips} = await import("./caption-transcribe.mjs");
         let progressBar = 8;
-        recognized = await transcribeClips(windows.map(([start, end]) => () => speechAudio(audio, origin + start, origin + end)), {
-          language,
+        recognized = await transcribeClips(windows.map(([start,end],index) => async () => {
+          const pcm = await speechAudio(audio,origin + start,origin + end);
+          if (autoCaptions) waveforms[index] = waveformPeaks(pcm);
+          return pcm;
+        }), {
+          language, profile,
+          onWarning: warning => {
+            actualProfile = warning.profile || actualProfile;
+            if (warning.message && !warnings.includes(warning.message)) warnings.push(warning.message);
+          },
           onProgress: ({stage, progress}) => {
-            const advancing = stage === "loading-model" ? 8 + .12 * (progress ?? 0) : 20 + .18 * (progress ?? 0);
+            const percent = progress ?? 0;
+            const advancing = stage === "detecting-speech" ? 8 + .08 * percent
+              : stage === "loading-model" ? 16 + .26 * percent
+              : stage === "transcribing" ? 42 + .55 * percent : progressBar;
             progressBar = Math.max(progressBar, Math.round(advancing));
             onProgress("transcribing", progressBar);
           },
         });
       } catch (error) {
-        if (autoCaptions) throw error;
-        warnings.push("음성을 인식할 수 없어 포맷 이름을 제목으로 사용했습니다.");
+        if (error.name === "AbortError") throw error;
+        recognitionFailed = true;
+        warnings.push(autoCaptions ? `${error.message} SRT를 불러오거나 자막을 직접 입력할 수 있어요.` : "음성을 인식할 수 없어 포맷 이름을 제목으로 사용했습니다.");
       }
     }
-    if (autoCaptions && !captions.length) {
+    if (autoCaptions && !captions.length && !recognitionFailed) {
       if (!recognized.length) {
         warnings.push(audio ? "이 브라우저에서 원본 음성을 읽을 수 없어 자막을 만들지 못했습니다." : "음성 트랙이 없어 자막을 만들지 못했습니다.");
       } else if (recognized.every(cues => !cues.length)) {
@@ -531,32 +588,100 @@ export async function renderLocalShorts(source, {
         warnings.push("일부 구간에서 인식할 수 있는 음성을 찾지 못했습니다.");
       }
     }
-    const clips = [];
-    let hasCaptions = false;
-    const fonts = document.fonts;
-    const renderStart = recognized.length ? 39 : 6;
-    for (const [index, [start, end]] of windows.entries()) {
+    await loadCaptionFont([...recognized.flat(),...captions],captionStyle);
+    const metrics = captionMeasurer(width,captionStyle);
+    const clips = windows.map(([start,end],index) => {
       const number = String(index + 1).padStart(2, "0");
-      const words = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
-        .map(cue => ({...cue, start:Math.max(0, cue.start - start), end:Math.min(end, cue.end) - start}));
-      const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(words, format.name) : "");
-      const displayedCaptions = autoCaptions || captions.length ? captionPhrases(words) : [];
-      hasCaptions ||= displayedCaptions.length > 0;
-      if (fonts && title) await fonts.load("800 48px Pretendard", title).catch(() => {});
-      if (fonts && displayedCaptions.length && !["serif", "mono"].includes(captionStyle.font)) {
-        await fonts.load("700 48px Pretendard", displayedCaptions.map(cue => cue.words.join(" ")).join(" ")).catch(() => {});
-      }
-      const clip = await renderClip({track, audio, plan, preset:format, width, height, captions:displayedCaptions,
-        captionStyle, headline:title, origin, start, end, strictBounds:hasRange,
-        onProgress: progress => onProgress("rendering", Math.min(99, renderStart + Math.ceil((index + progress) / windows.length * (99 - renderStart)))),
-      });
-      clips.push({...clip, filename:`clip-${number}.mp4`, title:title || `${format.name} 쇼츠 ${number}`});
-    }
+      const segments = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
+        .map(cue => ({...cue,start:Math.max(0,cue.start - start),end:Math.min(end,cue.end) - start,
+          words:cue.words?.filter(word => word.start >= start && word.end <= end)
+            .map(word => ({...word,start:word.start - start,end:word.end - start}))}));
+      const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(segments,format.name) : "");
+      const cues = autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
+      const audioStatus = cues.length ? "captioned" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
+      return {id:`clip-${number}`,start,end,title,cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
+    });
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
     if (!hasRange && windows.some(([start], index) => index > 0 && start < windows[index - 1][1] - .03)) warnings.push("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.");
-    onProgress("done", 100);
-    return {clips, warnings, captions:hasCaptions, selection, source:{duration:total}};
+    onProgress("review", 100);
+    return {schemaVersion:1,clips,warnings,captions:clips.some(clip => clip.cues.length),selection,source:sourceInfo,settings,
+      captionProfile:recognitionFailed ? "unavailable" : actualProfile};
   } finally {
     input.dispose();
   }
+}
+
+/** Render a saved caption revision. The approved path reads no speech-model output. */
+export async function renderDraftShorts(source, revision, {requireReview = true, onProgress = () => {}} = {}) {
+  const draft = structuredClone(revision);
+  if (draft?.schemaVersion !== 1 || !Array.isArray(draft.clips) || draft.clips.length > 20) {
+    throw new Error("자막 검수본을 다시 열어 주세요.");
+  }
+  const {clips, warnings, selection} = draft;
+  const result = {clips:[],warnings:[...(warnings || [])],captions:false,selection,source:draft.source,reviewed:requireReview};
+  if (!clips.length) {
+    onProgress("done",100);
+    return result;
+  }
+  if (!(source instanceof Blob) || draft.source?.fingerprint !== await sourceFingerprint(source)) {
+    throw new Error("검수한 원본과 다른 파일입니다. 같은 원본을 선택해 주세요.");
+  }
+  const {preset,width,captionStyle,strictBounds} = draft.settings || {};
+  const format = formats[preset];
+  if (!format || ![720,1080].includes(width)) throw new Error("쇼츠 포맷 설정을 다시 확인해 주세요.");
+  const height = width * 16 / 9;
+  for (const [index,clip] of clips.entries()) {
+    if (!Number.isFinite(clip.start) || !Number.isFinite(clip.end) || clip.start < 0 || clip.end <= clip.start || clip.end > draft.source?.duration + .000001) {
+      throw new Error(`쇼츠 ${index + 1}의 원본 범위를 확인해 주세요.`);
+    }
+    if (requireReview && (!clip.reviewed || (!clip.cues?.length && !["no-audio","no-speech"].includes(clip.audioStatus) && !clip.allowEmpty))) {
+      throw new Error(`쇼츠 ${index + 1}의 자막 검수를 완료해 주세요.`);
+    }
+  }
+  await loadCaptionFont(clips.flatMap(clip => clip.cues),captionStyle);
+  const metrics = captionMeasurer(width,captionStyle);
+  const approved = clips.map((clip,index) => {
+    try { return approveCaptionCues(clip.cues,clip.end - clip.start,metrics,clip.originalCues); }
+    catch (error) { throw new Error(`쇼츠 ${index + 1} · ${error.message}`); }
+  });
+  if (!await canEncodeVideo("avc",{width,height,bitrate:2_900_000})) {
+    throw new Error("이 브라우저에서 H.264 MP4를 만들 수 없습니다. 최신 Chrome에서 다시 시도해 주세요.");
+  }
+  const input = new Input({formats:ALL_FORMATS,source:new BlobSource(source)});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    if (!track || !await track.canDecode()) throw new Error("동영상 원본을 다시 불러와 주세요.");
+    const audio = await input.getPrimaryAudioTrack();
+    const origin = await track.getFirstTimestamp();
+    const total = await track.computeDuration() - origin;
+    if (Math.abs(total - draft.source.duration) > 1 / OUTPUT_FPS) throw new Error("원본 길이가 검수본과 다릅니다.");
+    const plan = await audioPlan(audio,new Mp4OutputFormat());
+    for (const [index,{start,end,title}] of clips.entries()) {
+      const number = String(index + 1).padStart(2,"0");
+      const captions = approved[index];
+      const headline = String(title || "").replace(/\s+/gu," ").trim().slice(0,110);
+      if (headline && document.fonts) await document.fonts.load("800 48px Pretendard",headline).catch(() => {});
+      const clip = await renderClip({track,audio,plan,preset:format,width,height,captions,captionStyle,headline,origin,start,end,strictBounds,
+        onProgress: progress => onProgress("rendering",Math.min(99,Math.ceil((index + progress) / clips.length * 99))),
+      });
+      const srt = captions.length ? new Blob([approvedSrt(captions)],{type:"application/x-subrip;charset=utf-8"}) : null;
+      result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`});
+      result.captions ||= Boolean(srt);
+    }
+    onProgress("done",100);
+    return result;
+  } finally {
+    input.dispose();
+  }
+}
+
+export async function renderLocalShorts(source, options = {}) {
+  const update = options.onProgress || (() => {});
+  const draft = await prepareLocalShorts(source,{...options,onProgress:(stage,percent) => update(stage,Math.floor(percent * .4))});
+  if (!draft.clips.length) {
+    update("done",100);
+    return draft;
+  }
+  if (options.autoCaptions && draft.captionProfile === "unavailable") throw new Error(draft.warnings.at(-1));
+  return renderDraftShorts(source,draft,{requireReview:false,onProgress:(stage,percent) => update(stage,40 + Math.floor(percent * .6))});
 }
