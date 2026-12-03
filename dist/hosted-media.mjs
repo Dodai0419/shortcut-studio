@@ -486,15 +486,58 @@ export function approvedSrt(cues) {
 
 async function loadCaptionFont(cues, captionStyle) {
   if (!document.fonts || ["serif","mono"].includes(captionStyle.font)) return;
-  const letters = [...new Set(cues.flatMap(cue => [...cue.text]))].join("");
-  if (letters) await document.fonts.load("700 48px Pretendard",letters).catch(() => {});
+  const letters = new Set();
+  for (const cue of cues) for (const letter of cue.text) letters.add(letter);
+  if (letters.size) await document.fonts.load("700 48px Pretendard",[...letters].join("")).catch(() => {});
+}
+
+function captionAtCut(captions, cut) {
+  let lower = 0, upper = captions.length;
+  while (lower < upper) {
+    const middle = (lower + upper) >>> 1;
+    if (captions[middle].start < cut) lower = middle + 1;
+    else upper = middle;
+  }
+  const cue = captions[lower - 1];
+  return Boolean(cue && cue.start < cut - 1 / OUTPUT_FPS && cue.end > cut + 1 / OUTPUT_FPS);
+}
+
+/** Move a proposed cut off an imported caption when a nearby complete sentence fits. */
+export function useSourceCaptionEdges(windows, captions, {minimum, maximum, total}) {
+  const edges = captions.flatMap(cue => [
+    Math.floor(cue.start * OUTPUT_FPS + 1e-7) / OUTPUT_FPS,
+    Math.ceil(cue.end * OUTPUT_FPS - 1e-7) / OUTPUT_FPS,
+  ]);
+  const result = [];
+  const nearby = edge => [...new Set([edge, ...edges.filter(value => Math.abs(value - edge) <= 1)])]
+    .map(value => ({value,loss:Math.abs(value - edge) + (captionAtCut(captions,value) ? 3 : 0)}));
+  for (const [index,[start,end]] of windows.entries()) {
+    const lower = result.at(-1)?.[1] ?? 0;
+    const upper = windows[index + 1]?.[0] ?? total;
+    let chosen = [start,end];
+    let best = Infinity;
+    const ends = nearby(end);
+    for (const left of nearby(start)) {
+      if (left.value < lower) continue;
+      for (const right of ends) {
+        if (right.value > upper || right.value - left.value < minimum - 1e-7 || right.value - left.value > maximum + 1e-7) continue;
+        const cost = left.loss + right.loss;
+        if (cost < best) {
+          chosen = [left.value,right.value];
+          best = cost;
+        }
+      }
+    }
+    result.push(chosen);
+  }
+  return result;
 }
 
 /** Analyze the source and create editable, clip-local caption times without encoding an MP4. */
 export async function prepareLocalShorts(source, {
   count, preset = "lecture", duration = 35, resolution = 720, captions = [],
   captionStyle = {}, headline = "", showHeadline, autoCaptions = false, language = "auto",
-  profile = "quality", glossary = [], minDuration, maxDuration, onProgress = () => {},
+  profile = "quality", glossary = [], sourceCaptionSignature = "", minDuration, maxDuration, onProgress = () => {},
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -521,7 +564,11 @@ export async function prepareLocalShorts(source, {
     const total = await track.computeDuration() - origin;
     if (!Number.isFinite(total) || total <= 0) throw new Error("영상 길이를 확인할 수 없습니다.");
     const warnings = [];
-    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,
+    const imported = autoCaptions && captions.length > 0 && Boolean(sourceCaptionSignature);
+    if (imported && captions.at(-1).end > total + .5) {
+      throw new Error("SRT의 마지막 자막 시간이 원본 영상보다 길어요. 같은 원본에서 내보낸 SRT인지 확인해 주세요.");
+    }
+    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,
       glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
     const sourceInfo = {duration:total,fingerprint:await sourceFingerprint(source)};
     let windows;
@@ -541,12 +588,13 @@ export async function prepareLocalShorts(source, {
       selection = activity ? "activity" : "distributed";
       windows = planRangeWindows(frameCount, available, minFrames, maxFrames, activity)
         .map(([start, end]) => [start / OUTPUT_FPS, end / OUTPUT_FPS]);
+      if (imported) windows = useSourceCaptionEdges(windows,captions,{minimum:minDuration,maximum:maxDuration,total});
     } else {
       windows = planWindows(total, count, duration);
     }
     const automaticHeadline = showHeadline === true && !headline && format.layout !== "fill";
     let recognized = [];
-    let actualProfile = profile;
+    let actualProfile = imported ? "imported" : profile;
     let recognitionFailed = false;
     const waveforms = [];
     const audioDecodable = audio && await audio.canDecode();
@@ -609,10 +657,16 @@ export async function prepareLocalShorts(source, {
       const number = String(index + 1).padStart(2, "0");
       const segments = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
         .map(cue => ({...cue,start:Math.max(0,cue.start - start),end:Math.min(end,cue.end) - start,
+          flags:imported && (cue.start < start - 1 / OUTPUT_FPS || cue.end > end + 1 / OUTPUT_FPS)
+            ? [...(cue.flags || []),"쇼츠 경계에서 잘린 원본 자막 · 원음 확인"] : cue.flags,
           words:cue.words?.filter(word => word.start >= start && word.end <= end)
             .map(word => ({...word,start:word.start - start,end:word.end - start}))}));
       const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(segments,format.name) : "");
-      let cues = autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
+      let cues = imported ? segments.map((cue,cueIndex) => ({
+        id:`srt-${cueIndex + 1}`,start:Math.round(cue.start * 1_000_000) / 1_000_000,
+        end:Math.round(cue.end * 1_000_000) / 1_000_000,text:cue.text,originalText:cue.text,
+        timing:"manual",words:[],flags:cue.flags || [],
+      })) : autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
       if (orthography) cues = cues.map(cue => orthography.reviewKoreanCue(cue,glossary,{
         lint,
         canApply(text) {
@@ -620,11 +674,12 @@ export async function prepareLocalShorts(source, {
           catch { return false; }
         },
       }));
-      const audioStatus = cues.length ? "captioned" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
+      const audioStatus = cues.length ? "captioned" : imported ? "srt-gap" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
       return {id:`clip-${number}`,start,end,title,cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
     });
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
     if (!hasRange && windows.some(([start], index) => index > 0 && start < windows[index - 1][1] - .03)) warnings.push("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.");
+    if (imported && clips.some(clip => clip.audioStatus === "srt-gap")) warnings.push("가져온 SRT에 자막이 없는 쇼츠가 있어요. 원음을 확인하고 자막을 추가하거나 자막 없이 내보낼지 선택해 주세요.");
     onProgress("review", 100);
     return {schemaVersion:1,clips,warnings,captions:clips.some(clip => clip.cues.length),selection,source:sourceInfo,settings,
       captionProfile:recognitionFailed ? "unavailable" : actualProfile};

@@ -393,6 +393,11 @@ fieldset[disabled] { opacity: .65; }
 .picked-copy { flex: 1; overflow: hidden; }
 .picked-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .picked-copy span { color: var(--muted); font-size: 12px; }
+.source-srt { display: flex; align-items: center; gap: 8px; margin-top: 7px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); }
+.source-srt-info { flex: 1; min-width: 0; }
+.source-srt-info p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-srt button { flex: none; }
+.source-srt .icon-button { width: 26px; height: 26px; }
 .icon-button { display: grid; flex: 0 0 auto; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--secondary); font-size: 24px; line-height: 1; }
 .icon-button:hover { background: #42344f; color: #fff; }
 

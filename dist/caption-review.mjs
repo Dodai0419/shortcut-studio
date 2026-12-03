@@ -60,20 +60,25 @@ function readSrtTime(value) {
   return hours * 3600 + minutes * 60 + seconds + milliseconds / 1000;
 }
 
-export function parseSrt(input, duration) {
+export function parseSrt(input, duration, {maxCues = MAX_CUES, stripMarkup = false} = {}) {
   const normalized = input.replace(/^\uFEFF/u, "").replace(/\r\n?/g, "\n").trim();
   if (!normalized) throw new Error("SRT 파일에 자막이 없어요.");
-  const cues = normalized.split(/\n[ \t]*\n+/).map((block, index) => {
+  const blocks = normalized.split(/\n[ \t]*\n+/);
+  if (blocks.length > maxCues) {
+    throw new Error(maxCues === MAX_CUES ? "한 클립에는 자막을 최대 700개 넣을 수 있어요."
+      : "원본 SRT에는 자막을 최대 " + maxCues.toLocaleString("ko-KR") + "개 넣을 수 있어요.");
+  }
+  const cues = blocks.map((block, index) => {
     const lines = block.split("\n");
     if (/^\d+$/u.test(lines[0].trim())) lines.shift();
     const span = /^(\S+)\s+-->\s+(\S+)\s*$/u.exec(lines.shift()?.trim() || "");
     if (!span) throw new Error(`SRT의 ${index + 1}번째 타임코드를 읽을 수 없어요.`);
-    const text = lines.join("\n").trim();
+    const plain = lines.join("\n");
+    const text = (stripMarkup ? plain.replace(/<\/?(?:b|i|u|s)>|<\/font>|<font(?:\s+[^<>]*)?>|\{\\an[1-9]\}/giu, "") : plain).trim();
     return {id: crypto.randomUUID(), start: readSrtTime(span[1]), end: readSrtTime(span[2]), text,
       originalText: text, timing: "manual", words: [], flags: []};
   });
   const issues = cueIssues({start: 0, end: duration, cues});
-  if (cues.length > MAX_CUES) throw new Error("한 클립에는 자막을 최대 700개 넣을 수 있어요.");
   if (issues.size) throw new Error(`SRT를 가져오지 못했어요. ${issues.values().next().value}`);
   return cues;
 }
@@ -525,7 +530,8 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     function updateOriginal() {
       const hasChange = cue.originalText && cue.originalText !== cue.text;
       original.hidden = !hasChange;
-      original.textContent = hasChange ? `인식 원문  ${cue.originalText}` : "";
+      const basis = draft.captionProfile === "imported" ? "가져온 원문" : "인식 원문";
+      original.textContent = hasChange ? `${basis}  ${cue.originalText}` : "";
     }
     updateOriginal();
     const error = makeElement("p", "review-cue-error");
@@ -566,6 +572,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     const captionStatus = {
       "no-speech": "이 구간에서 음성을 찾지 못했어요. 원본을 듣고 필요한 자막을 추가하세요.",
       "no-audio": "원본에 음성 트랙이 없어요. 필요하면 자막을 직접 추가할 수 있어요.",
+      "srt-gap": "가져온 원본 SRT에 이 구간의 자막이 없어요. 원음을 확인하고 필요한 자막을 추가하세요.",
       "recognition-error": "음성 인식 결과를 읽지 못했어요. 자막을 직접 추가하거나 SRT를 가져오세요.",
       unreadable: "이 브라우저에서 원본 음성을 읽지 못했어요. SRT를 가져오거나 직접 입력할 수 있어요.",
     };
@@ -581,7 +588,8 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui.video.pause();
     const clip = current();
     const actualProfile = clip.captionProfile || draft.captionProfile;
-    const profileLabel = actualProfile === "unavailable" ? "음성 인식을 완료하지 못했어요."
+    const profileLabel = actualProfile === "imported" ? "자막 출처 · 원본 SRT"
+      : actualProfile === "unavailable" ? "음성 인식을 완료하지 못했어요."
       : actualProfile === "fast" && requestedProfile === "quality" ? "인식 모드 · 고정밀 모델 대신 빠른 초안으로 전환"
       : actualProfile === "quality" && clip.audioStatus === "captioned" ? "인식 모드 · 고정밀 초안"
       : actualProfile === "fast" && clip.audioStatus === "captioned" ? "인식 모드 · 빠른 초안" : "";

@@ -86,6 +86,7 @@ const stages = {
   done: "편집 완료",
 };
 const maxBytes = 250 * 1024 ** 2;
+const maxSourceSrtBytes = 4 * 1024 ** 2;
 const maxCount = 20;
 const supportedFileName = /\.(mp4|mov|m4v|mkv|webm)$/i;
 const byId = (id) => document.getElementById(id);
@@ -94,7 +95,9 @@ const view = Object.fromEntries([
   "source-tabs", "source-tab-file", "source-tab-youtube", "source-panel-file", "source-panel-youtube", "youtube-url",
   "vidiq-source-details", "vidiq-source-url", "vidiq-source-pick",
   "source-drop", "source-pick", "source-remove", "sample-pick", "picked-file", "picked-name",
+  "source-srt-tools", "source-srt-status", "source-srt-input", "source-srt-pick", "source-srt-remove",
   "picked-size", "clip-count", "count-down", "count-up", "captions", "caption-options", "caption-details",
+  "caption-toggle-label", "caption-source-note",
   "duration-min", "duration-max",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
@@ -112,6 +115,8 @@ const state = {
   filter: "all",
   sourceMode: "youtube",
   source: null,
+  sourceSrt: null,
+  sourceSrtTask: null,
   sampleController: null,
   accent: presets[0].accent,
   busy: false,
@@ -325,6 +330,70 @@ function setError(message) {
   view["form-error"].hidden = !message;
 }
 
+function updateSourceSrt() {
+  const subtitle = state.sourceSrt;
+  const loading = Boolean(state.sourceSrtTask);
+  const useSrt = state.sourceMode === "file" && Boolean(subtitle);
+  const status = view["source-srt-status"];
+  view["source-srt-tools"].hidden = !state.source;
+  view["source-srt-pick"].disabled = loading;
+  view["source-srt-pick"].textContent = subtitle ? "바꾸기" : "SRT 선택";
+  view["source-srt-remove"].hidden = !subtitle && !loading;
+  const label = loading ? "원본 SRT 확인 중…" : subtitle
+    ? `${subtitle.name} · 자막 ${subtitle.cues.length.toLocaleString("ko-KR")}개`
+    : "전체 영상 기준 · Vrew 등에서 내보낸 SRT";
+  if (status.textContent !== label) status.textContent = label;
+  status.title = subtitle?.name || "";
+  view["caption-toggle-label"].textContent = useSrt ? "원본 SRT 자막" : "자동 자막";
+  view["caption-source-note"].textContent = useSrt
+    ? (view.captions.checked ? "선택한 원본 SRT를 사용해요." : "자막을 켜면 원본 SRT가 적용돼요.")
+    : "영상 속 음성을 자막으로";
+  for (const item of document.querySelectorAll("[data-asr-only]")) item.hidden = useSrt;
+}
+
+function clearSourceSrt() {
+  state.sourceSrtTask = null;
+  state.sourceSrt = null;
+}
+
+async function loadSourceSrt(file) {
+  if (state.busy || !state.source || !file) return;
+  setError("");
+  if (!/\.srt$/i.test(file.name) || !file.size || file.size > maxSourceSrtBytes) {
+    setError("자막이 들어 있는 4 MB 이하의 .srt 파일을 선택해 주세요.");
+    return;
+  }
+  const task = Symbol();
+  state.sourceSrtTask = task;
+  updateCount();
+  try {
+    const bytes = await file.arrayBuffer();
+    let content;
+    try {
+      content = new TextDecoder("utf-8", {fatal:true}).decode(bytes);
+      if (content.includes("\u0000")) throw new Error("Invalid UTF-8 text");
+    } catch {
+      throw new Error("UTF-8로 저장한 SRT만 가져올 수 있어요. 파일을 UTF-8로 다시 저장해 주세요.");
+    }
+    const {parseSrt} = await import("./caption-review.mjs");
+    const cues = parseSrt(content, Infinity, {maxCues:30000, stripMarkup:true});
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    if (state.sourceSrtTask !== task) return;
+    const signature = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2,"0")).join("");
+    state.sourceSrt = {name:file.name, cues, signature};
+  } catch (error) {
+    if (state.sourceSrtTask === task) setError(error.message || "원본 SRT를 읽지 못했어요.");
+  } finally {
+    if (state.sourceSrtTask === task) {
+      state.sourceSrtTask = null;
+      updateCount();
+      if (state.sourceMode === "file" && document.activeElement === document.body) {
+        view["source-srt-pick"].focus({preventScroll:true});
+      }
+    }
+  }
+}
+
 function updateSource() {
   const source = state.source;
   view["picked-file"].hidden = !source;
@@ -350,6 +419,7 @@ function setSource(file) {
     return;
   }
   if (state.sampleController) state.sampleController.abort();
+  clearSourceSrt();
   state.source = file;
   updateSource();
   setError("");
@@ -543,12 +613,25 @@ function initSource() {
     if (state.source) view["source-remove"].focus();
   });
   view["source-remove"].addEventListener("click", () => {
+    clearSourceSrt();
     state.source = null;
     updateSource();
     setError("");
     view["source-pick"].focus();
   });
   view["sample-pick"].addEventListener("click", loadSample);
+  view["source-srt-pick"].addEventListener("click", () => view["source-srt-input"].click());
+  view["source-srt-input"].addEventListener("change", () => {
+    const input = view["source-srt-input"];
+    loadSourceSrt(input.files[0]);
+    input.value = "";
+  });
+  view["source-srt-remove"].addEventListener("click", () => {
+    clearSourceSrt();
+    updateCount();
+    setError("");
+    view["source-srt-pick"].focus({preventScroll:true});
+  });
 
   const drop = view["source-drop"];
   for (const eventName of ["dragenter", "dragover"]) {
@@ -597,21 +680,28 @@ function readDurationRange() {
 
 function updateCount() {
   const count = validCount();
+  const loadingSrt = state.sourceMode === "file" && Boolean(state.sourceSrtTask);
+  updateSourceSrt();
+  view.generate.disabled = state.busy || loadingSrt;
   view["count-down"].disabled = count === 0;
   view["count-up"].disabled = count === maxCount;
   if (state.busy) {
     view["generate-label"].textContent = "쇼츠 생성 중";
+  } else if (loadingSrt) {
+    view["generate-label"].textContent = "원본 SRT 확인 중";
   } else if (count === 0) {
     view["generate-label"].textContent = "0개 선택 적용";
   } else if (state.sourceMode === "youtube") {
     view["generate-label"].textContent = "이 대화용 요청 복사";
+  } else if (view.captions.checked && state.sourceSrt) {
+    view["generate-label"].textContent = count === null ? "원본 SRT로 초안 만들기" : `원본 SRT로 쇼츠 ${count}개 준비`;
   } else if (view.captions.checked) {
     view["generate-label"].textContent = count === null ? "자막 초안 만들기" : `쇼츠 ${count}개 자막 초안 만들기`;
   } else {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
   view["restore-review"].hidden = state.sourceMode !== "file" || !state.source;
-  view["restore-review"].disabled = state.busy;
+  view["restore-review"].disabled = state.busy || loadingSrt;
 }
 
 function nudgeCount(amount) {
@@ -626,7 +716,6 @@ function setBusy(busy) {
   view["job-fields"].disabled = busy;
   view["source-options"].disabled = busy;
   view["caption-options"].disabled = busy;
-  view.generate.disabled = busy;
   for (const button of formatButtons.values()) button.disabled = busy;
   updateCount();
 }
@@ -827,7 +916,7 @@ async function openCaptionDraft(source, renderer, draft, options) {
   }, async snapshot => {
     const fingerprint = await renderer.fingerprintBrowserSource(source);
     await saveCaptionDraft(fingerprint, snapshot, options);
-  }, options.profile, typeof renderer.recheckBrowserCaption === "function"
+  }, options.profile, !options.sourceCaptionSignature && typeof renderer.recheckBrowserCaption === "function"
     ? (clip, cue, controls) => renderer.recheckBrowserCaption(source, draft, clip, cue, controls)
     : undefined);
   pendingReview = {source, settingsKey: JSON.stringify(options), editor};
@@ -856,7 +945,7 @@ function restoreDraftSettings(options, preset) {
 }
 
 async function restoreSavedDraft() {
-  if (state.busy || !state.source || state.sourceMode !== "file") return;
+  if (state.busy || state.sourceSrtTask || !state.source || state.sourceMode !== "file") return;
   const source = state.source;
   setError("");
   setBusy(true);
@@ -871,6 +960,12 @@ async function restoreSavedDraft() {
       setError("이 원본 파일에 저장한 검토본이 없어요.");
       return;
     }
+    if ((saved.options.sourceCaptionSignature || "") !== (state.sourceSrt?.signature || "")) {
+      setError(saved.options.sourceCaptionSignature
+        ? "저장할 때 사용한 원본 SRT를 다시 선택한 뒤 검토본을 열어 주세요."
+        : "이 검토본은 음성 인식으로 만들었어요. 원본 SRT를 제거한 뒤 열거나 새 초안을 만들어 주세요.");
+      return;
+    }
     restoreDraftSettings(saved.options, preset);
     await openCaptionDraft(source, renderer, saved.draft, saved.options);
   } catch {
@@ -882,7 +977,7 @@ async function restoreSavedDraft() {
 
 async function submitJob(event) {
   event.preventDefault();
-  if (state.busy) return;
+  if (state.busy || (state.sourceMode === "file" && state.sourceSrtTask)) return;
   const count = validCount();
   if (count === null) {
     setError("생성 개수는 0부터 20까지의 정수로 입력해 주세요.");
@@ -901,6 +996,9 @@ async function submitJob(event) {
   const durationRange = readDurationRange();
   if (!durationRange) return;
   const edits = editingSettings();
+  const srtFile = state.sourceMode === "file" ? state.sourceSrt : null;
+  const sourceSrt = edits.autoCaptions ? srtFile : null;
+  if (srtFile) edits.glossary = [];
   if (edits.glossary.length > 20) {
     view["caption-details"].open = true;
     view["caption-glossary"].setAttribute("aria-invalid", "true");
@@ -936,6 +1034,7 @@ async function submitJob(event) {
     ...durationRange,
     resolution: 720,
     ...edits,
+    ...(sourceSrt ? {sourceCaptionSignature:sourceSrt.signature} : {}),
   };
   const settingsKey = JSON.stringify(options);
   if (options.autoCaptions && pendingReview?.source === source && pendingReview.settingsKey === settingsKey) {
@@ -950,7 +1049,9 @@ async function submitJob(event) {
   try {
     const renderer = await import("./browser-render.js");
     if (options.autoCaptions) {
-      const draft = await renderer.prepareBrowserClips(source, {...options, onProgress: progress});
+      const draft = await renderer.prepareBrowserClips(source, {
+        ...options, ...(sourceSrt ? {captions:sourceSrt.cues} : {}), onProgress:progress,
+      });
       if (!draft.clips.length) {
         progress("done", 100);
         showResults({count, clips: [], warnings: draft.warnings, name: source.name});

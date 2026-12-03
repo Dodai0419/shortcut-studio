@@ -205,15 +205,20 @@ function sentenceCues(chunks, offset, duration, spans) {
   return cues;
 }
 
-function wordCues(chunks, offset, duration, spans) {
+function modelWords(chunks, offset, duration) {
   const words = [];
   for (const chunk of chunks) {
-    if (!chunk.timestamp?.every(Number.isFinite) || chunk.timestamp.length !== 2) continue;
+    if (!Array.isArray(chunk.timestamp) || chunk.timestamp.length !== 2 ||
+        !chunk.timestamp.every(Number.isFinite)) continue;
     const text = normalizeText(chunk.text);
     const start = offset + Math.max(0, chunk.timestamp[0]);
     const end = offset + Math.min(duration, chunk.timestamp[1]);
     if (text && end > start) words.push({text, start, end, timing: "model"});
   }
+  return words;
+}
+
+function wordCues(words, spans) {
   const cues = [];
   let phrase = [];
   let characters = 0;
@@ -234,6 +239,50 @@ function wordCues(chunks, offset, duration, spans) {
   }
   finishPhrase();
   return cues;
+}
+
+function recognizedText(result) {
+  if (String(result.text ?? "").trim()) return normalizeText(result.text);
+  return normalizeText((result.chunks || []).map(chunk => chunk.text).join(" "));
+}
+
+const compactText = text => text.normalize("NFC").replace(/\s+/gu, "");
+
+function coversTranscript(cues, transcript) {
+  return compactText(cues.map(cue => cue.text).join(" ")) === compactText(transcript) &&
+    cues.every((cue, index) => !index || cue.start >= cues[index - 1].end);
+}
+
+async function blockCues(model, audio, options, offset, spans, wordTiming) {
+  const duration = audio.length / SAMPLE_RATE;
+  const result = await model(audio, {...options, return_timestamps: wordTiming ? "word" : true});
+  const transcript = recognizedText(result);
+  if (!transcript) return [];
+  const audioCue = {start: offset, end: offset + duration, text: transcript, flags: ["자막 구간 시간 확인"]};
+
+  if (!wordTiming) {
+    const segments = sentenceCues(result.chunks || [], offset, duration, spans);
+    return coversTranscript(segments, transcript) ? segments : [audioCue];
+  }
+
+  const words = modelWords(result.chunks || [], offset, duration);
+  const aligned = wordCues(words, spans);
+  if (coversTranscript(words, transcript) && coversTranscript(aligned, transcript)) return aligned;
+
+  // A second decode can provide phrase boundaries, but must not replace the first transcript.
+  let segments;
+  try {
+    const segmented = await model(audio, {...options, return_timestamps: true});
+    segments = sentenceCues(segmented.chunks || [], offset, duration, spans);
+  } catch {
+    return [audioCue];
+  }
+  if (!coversTranscript(segments, transcript)) return [audioCue];
+
+  return segments.map(cue => {
+    const inside = words.filter(word => word.start >= cue.start && word.end <= cue.end);
+    return coversTranscript(inside, cue.text) ? {...cue, words: inside} : cue;
+  });
 }
 
 async function recognize(pcm, spans, profile, language, backend) {
@@ -261,17 +310,7 @@ async function recognize(pcm, spans, profile, language, backend) {
       no_repeat_ngram_size: 4, max_new_tokens: Math.ceil(Math.min(25, audio.length / SAMPLE_RATE) * 10 + 20),
       streamer,
     };
-    let result = await model(audio, {...options, return_timestamps: wordTiming ? "word" : true});
-    if (!normalizeText(result.text)) {
-      progress("transcribing", {progress: Math.round((index + 1) / blocks.length * 100)});
-      continue;
-    }
-    if (wordTiming && result.chunks?.length && result.chunks.some(chunk => chunk.timestamp?.every(Number.isFinite))) {
-      cues.push(...wordCues(result.chunks, start / SAMPLE_RATE, audio.length / SAMPLE_RATE, spans));
-    } else {
-      if (wordTiming) result = await model(audio, {...options, return_timestamps: true});
-      cues.push(...sentenceCues(result.chunks || [], start / SAMPLE_RATE, audio.length / SAMPLE_RATE, spans));
-    }
+    cues.push(...await blockCues(model, audio, options, start / SAMPLE_RATE, spans, wordTiming));
     progress("transcribing", {progress: Math.round((index + 1) / blocks.length * 100)});
   }
   return cues.sort((left, right) => left.start - right.start);
