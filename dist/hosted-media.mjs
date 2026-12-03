@@ -1,7 +1,8 @@
 import {
-  ALL_FORMATS, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
+  ALL_FORMATS, AudioBufferSink, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
   EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, canEncodeAudio, canEncodeVideo,
 } from "./mediabunny.min.mjs";
+import {captionPhrases, drawCaption, spokenHeadline} from "./caption-layout.mjs";
 
 const formats = {
   lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
@@ -20,6 +21,7 @@ const HEADLINE_INK_BOTTOM = 430;
 const HEADSPACE_RECLAIM = 120;
 const OUTPUT_FPS = 30;
 const MAX_ANALYSIS_POINTS = 100;
+const SPEECH_SAMPLE_RATE = 16000;
 
 function fit(ctx, frame, x, y, width, height, mode) {
   const fill = mode === "fill";
@@ -95,7 +97,7 @@ function drawHeadline(ctx, width, height, preset, title) {
   ctx.restore();
 }
 
-function drawFrame(ctx, canvas, frame, preset, caption, title) {
+function drawFrame(ctx, canvas, frame, preset, caption, captionStyle, at, title) {
   const {width, height} = canvas;
   ctx.fillStyle = preset.color;
   ctx.fillRect(0, 0, width, height);
@@ -118,27 +120,7 @@ function drawFrame(ctx, canvas, frame, preset, caption, title) {
     fit(ctx, frame, 0, panelTop, width, panelHeight, "contain");
   }
   if (title) drawHeadline(ctx, width, height, preset, title);
-  if (caption?.text) {
-    ctx.save();
-    const fontSize = width * ({small: .044, medium: .055, large: .066}[caption.size] || .055);
-    const font = {serif: "serif", mono: "monospace"}[caption.font] || "sans-serif";
-    ctx.font = `700 ${fontSize}px "${font}", sans-serif`;
-    ctx.fillStyle = "white";
-    ctx.strokeStyle = "rgba(0,0,0,.88)";
-    ctx.lineWidth = fontSize * .11;
-    ctx.lineJoin = "round";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    const y = height * ({upper: .28, center: .53, lower: .75}[caption.position] || (preset.layout === "fill" ? 1240 : 1500) / CANVAS_HEIGHT);
-    const lines = caption.text.split("\n").slice(0, 2);
-    for (const [index, line] of lines.entries()) {
-      const baseline = y + (index - (lines.length - 1)/2) * fontSize * 1.2;
-      if (caption.accent && index > 0) ctx.fillStyle = caption.accent;
-      ctx.strokeText(line, width * .485, baseline, width * .79);
-      ctx.fillText(line, width * .485, baseline, width * .79);
-    }
-    ctx.restore();
-  }
+  if (caption) drawCaption(ctx, canvas, caption, at, captionStyle, preset);
 }
 
 function planWindows(total, count, desired) {
@@ -373,6 +355,31 @@ async function encodeAudio(track, outTrack, start, end, strictBounds) {
   }
 }
 
+async function speechAudio(track, start, end) {
+  const sampleRate = await track.getSampleRate();
+  const length = Math.max(1, Math.ceil((end - start) * sampleRate));
+  const outputLength = Math.max(1, Math.ceil((end - start) * SPEECH_SAMPLE_RATE));
+  const context = new OfflineAudioContext(1, outputLength, SPEECH_SAMPLE_RATE);
+  const mono = context.createBuffer(1, length, sampleRate);
+  const samples = mono.getChannelData(0);
+  for await (const {buffer, timestamp} of new AudioBufferSink(track).buffers(start - .1, end)) {
+    const offset = Math.round((timestamp - start) * sampleRate);
+    const first = Math.max(0, -offset);
+    const stop = Math.min(buffer.length, length - offset);
+    const channels = Array.from({length:buffer.numberOfChannels}, (_, index) => buffer.getChannelData(index));
+    for (const channel of channels) {
+      for (let index = first; index < stop; index++) {
+        samples[offset + index] += channel[index] / channels.length;
+      }
+    }
+  }
+  const source = context.createBufferSource();
+  source.buffer = mono;
+  source.connect(context.destination);
+  source.start();
+  return (await context.startRendering()).getChannelData(0);
+}
+
 function* ticks(start, end, step) {
   for (let index = 0; index * step < end - start - 1e-9; index++) {
     yield start + index * step;
@@ -398,6 +405,7 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
   const duration = end - start;
   const step = 1/30;
   let poster = null;
+  let capturedCaption = false;
   try {
     const mediaAudio = audioStream && (async () => {
       if (plan.mode === "copy") await copyAudio(audio, audioStream, plan, origin + start, origin + end);
@@ -407,16 +415,20 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
     const mediaVideo = (async () => {
       let index = 0;
       let hasFrame = false;
+      let cueIndex = 0;
       for await (const wrapped of frames.canvasesAtTimestamps(ticks(origin + start, origin + end, step))) {
         const at = index * step;
+        while (cueIndex < captions.length && at >= captions[cueIndex].end) cueIndex++;
+        const nextCue = captions[cueIndex];
+        const cue = nextCue && at >= nextCue.start ? nextCue : null;
         if (wrapped) {
-          const cue = captions.find(item => start + at >= item.start && start + at < item.end);
-          drawFrame(context, canvas, wrapped.canvas, preset, cue ? {...captionStyle, ...cue} : null, title);
+          drawFrame(context, canvas, wrapped.canvas, preset, cue, captionStyle, at, title);
           hasFrame = true;
         }
         if (hasFrame) {
-          if (!poster && (at >= Math.min(.7, duration / 3) || at + step >= duration)) {
+          if ((wrapped && cue && !capturedCaption) || (!poster && (at >= Math.min(.7, duration / 3) || at + step >= duration))) {
             poster = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", .85));
+            capturedCaption ||= Boolean(wrapped && cue && poster);
           }
           await stream.add(at, Math.min(step, duration - at), {keyFrame:index % 60 === 0});
         }
@@ -438,7 +450,8 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
 /** Process user-provided local video without uploading it. */
 export async function renderLocalShorts(source, {
   count, preset = "lecture", duration = 35, resolution = 720, captions = [],
-  captionStyle = {}, headline = "", minDuration, maxDuration, onProgress = () => {},
+  captionStyle = {}, headline = "", showHeadline, autoCaptions = false, language = "auto",
+  minDuration, maxDuration, onProgress = () => {},
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -487,20 +500,62 @@ export async function renderLocalShorts(source, {
     } else {
       windows = planWindows(total, count, duration);
     }
+    const format = formats[preset];
     const plan = await audioPlan(audio, new Mp4OutputFormat());
+    const automaticHeadline = showHeadline === true && !headline && format.layout !== "fill";
+    let recognized = [];
+    if ((autoCaptions || automaticHeadline) && !captions.length && audio && await audio.canDecode()) {
+      onProgress("transcribing", 8);
+      try {
+        const {transcribeClips} = await import("./caption-transcribe.mjs");
+        let progressBar = 8;
+        recognized = await transcribeClips(windows.map(([start, end]) => () => speechAudio(audio, origin + start, origin + end)), {
+          language,
+          onProgress: ({stage, progress}) => {
+            const advancing = stage === "loading-model" ? 8 + .12 * (progress ?? 0) : 20 + .18 * (progress ?? 0);
+            progressBar = Math.max(progressBar, Math.round(advancing));
+            onProgress("transcribing", progressBar);
+          },
+        });
+      } catch (error) {
+        if (autoCaptions) throw error;
+        warnings.push("음성을 인식할 수 없어 포맷 이름을 제목으로 사용했습니다.");
+      }
+    }
+    if (autoCaptions && !captions.length) {
+      if (!recognized.length) {
+        warnings.push(audio ? "이 브라우저에서 원본 음성을 읽을 수 없어 자막을 만들지 못했습니다." : "음성 트랙이 없어 자막을 만들지 못했습니다.");
+      } else if (recognized.every(cues => !cues.length)) {
+        warnings.push("선택한 구간에서 인식할 수 있는 음성을 찾지 못해 자막을 만들지 못했습니다.");
+      } else if (recognized.some(cues => !cues.length)) {
+        warnings.push("일부 구간에서 인식할 수 있는 음성을 찾지 못했습니다.");
+      }
+    }
     const clips = [];
-    if (headline && document.fonts) await document.fonts.load("800 48px Pretendard", headline).catch(() => {});
+    let hasCaptions = false;
+    const fonts = document.fonts;
+    const renderStart = recognized.length ? 39 : 6;
     for (const [index, [start, end]] of windows.entries()) {
-      const clip = await renderClip({track, audio, plan, preset:formats[preset], width, height, captions, captionStyle, headline, origin, start, end, strictBounds:hasRange,
-        onProgress: progress => onProgress("rendering", Math.min(99, 6 + Math.ceil((index + progress) / windows.length * 93))),
-      });
       const number = String(index + 1).padStart(2, "0");
-      clips.push({...clip, filename:`clip-${number}.mp4`, title:headline || `${formats[preset].name} 쇼츠 ${number}`});
+      const words = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
+        .map(cue => ({...cue, start:Math.max(0, cue.start - start), end:Math.min(end, cue.end) - start}));
+      const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(words, format.name) : "");
+      const displayedCaptions = autoCaptions || captions.length ? captionPhrases(words) : [];
+      hasCaptions ||= displayedCaptions.length > 0;
+      if (fonts && title) await fonts.load("800 48px Pretendard", title).catch(() => {});
+      if (fonts && displayedCaptions.length && !["serif", "mono"].includes(captionStyle.font)) {
+        await fonts.load("700 48px Pretendard", displayedCaptions.map(cue => cue.words.join(" ")).join(" ")).catch(() => {});
+      }
+      const clip = await renderClip({track, audio, plan, preset:format, width, height, captions:displayedCaptions,
+        captionStyle, headline:title, origin, start, end, strictBounds:hasRange,
+        onProgress: progress => onProgress("rendering", Math.min(99, renderStart + Math.ceil((index + progress) / windows.length * (99 - renderStart)))),
+      });
+      clips.push({...clip, filename:`clip-${number}.mp4`, title:title || `${format.name} 쇼츠 ${number}`});
     }
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
     if (!hasRange && windows.some(([start], index) => index > 0 && start < windows[index - 1][1] - .03)) warnings.push("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.");
     onProgress("done", 100);
-    return {clips, warnings, captions:captions.length > 0, selection, source:{duration:total}};
+    return {clips, warnings, captions:hasCaptions, selection, source:{duration:total}};
   } finally {
     input.dispose();
   }

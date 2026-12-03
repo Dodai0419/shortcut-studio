@@ -5,6 +5,13 @@ Mediabunny 1.66.5 — Mozilla Public License 2.0
 https://github.com/Vanilagy/mediabunny
 https://www.npmjs.com/package/mediabunny/v/1.66.5
 
+기기 내 음성 인식
+Transformers.js 3.7.2 — Apache License 2.0
+https://github.com/huggingface/transformers.js
+Xenova Whisper Tiny ONNX — Apache License 2.0
+https://huggingface.co/Xenova/whisper-tiny/tree/5332fcc35e32a33b86612b9a57a89be7906102b1
+모델 파일을 브라우저에서 내려받아 처리합니다. 영상과 음성은 모델 제공자에게 전송되지 않습니다.
+
 글꼴
 Pretendard Variable 1.3.9 — SIL Open Font License 1.1
 https://github.com/orioncactus/pretendard

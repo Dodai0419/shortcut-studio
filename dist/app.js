@@ -95,9 +95,11 @@ const view = Object.fromEntries([
   "duration-min", "duration-max",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-reset", "caption-fit-status", "video-headline", "form-error", "generate", "generate-label",
+  "audio-language", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
-  "results-count", "results-description", "chat-reopen", "file-output-note", "result-notice", "result-empty",
+  "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
+  "file-output-note", "result-notice", "result-empty",
   "result-empty-text", "result-list", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
 const durationInputs = [view["duration-min"], view["duration-max"]];
@@ -142,11 +144,9 @@ function createFormat(preset) {
     element("span", "poster-category", preset.label), element("span", "poster-check", "✓"),
   );
 
-  if (preset.headline) {
-    const headline = element("span", "poster-headline");
-    headline.append(...preset.headline.map((line) => element("span", "", line)));
-    poster.append(headline);
-  }
+  const headline = element("span", "poster-headline");
+  if (preset.headline) headline.append(...preset.headline.map((line) => element("span", "", line)));
+  poster.append(headline);
 
   const captions = element("span", "poster-captions");
   const chunk = element("span");
@@ -164,6 +164,12 @@ function createFormat(preset) {
 function updateFormats() {
   let firstVisible;
   let selectedVisible = false;
+  const showHeadline = view["show-headline"].checked;
+  const customHeadline = showHeadline ? view["video-headline"].value.trim() : "";
+  view["video-headline"].disabled = !showHeadline;
+  view["video-headline"].placeholder = state.preset.full ? "표시할 제목을 직접 입력" : "비워 두면 자동 제목";
+  view["headline-help"].textContent = state.preset.full
+    ? "인물형은 직접 입력한 제목을 표시해요." : "비우면 영상의 말에서 자동 제목을 골라요.";
 
   for (const preset of presets) {
     const button = formatButtons.get(preset.id);
@@ -181,13 +187,22 @@ function updateFormats() {
     const size = selected ? view["caption-size"].value : "medium";
     const highlight = !selected || view["caption-highlight"].checked;
     const poster = button.querySelector(".poster");
+    const title = poster.querySelector(".poster-headline");
+    const manualTitle = selected && customHeadline ? customHeadline : "";
+    if ((title.dataset.manualTitle || "") !== manualTitle) {
+      title.dataset.manualTitle = manualTitle;
+      const lines = manualTitle ? [manualTitle] : preset.headline || [];
+      title.replaceChildren(...lines.map((line) => element("span", "", line)));
+    }
+    title.classList.toggle("is-custom", Boolean(manualTitle));
+    title.hidden = (selected && !showHeadline) || !(manualTitle || preset.headline);
     poster.style.setProperty("--poster-accent", accent);
     poster.style.setProperty("--caption-highlight", highlight ? accent : "currentColor");
     poster.style.setProperty("--caption-y", captionHeights[position] || preset.captionAt);
     poster.classList.toggle("boxed-captions", selected && view["caption-style"].value === "boxed");
     poster.style.setProperty("--caption-font", captionFonts[font]);
     poster.style.setProperty("--caption-font-size", captionSizes[size]);
-    poster.querySelector(".poster-captions").hidden = selected && !(state.sourceMode === "youtube" && view.captions.checked);
+    poster.querySelector(".poster-captions").hidden = selected && !view.captions.checked;
   }
 
   if (firstVisible && !selectedVisible) firstVisible.tabIndex = 0;
@@ -220,7 +235,6 @@ function updateCaptionStyle() {
   }
   byId("custom-color").value = state.accent;
   view["caption-details"].hidden = !view.captions.checked;
-  view["caption-options"].hidden = state.sourceMode !== "youtube";
   updateFormats();
 }
 
@@ -341,7 +355,7 @@ function setSourceMode(mode) {
   state.sourceMode = mode;
   view["file-output-note"].hidden = mode !== "file";
   view["vidiq-source-details"].hidden = mode !== "youtube";
-  view["chat-reopen"].hidden = true;
+  view["chat-request"].hidden = true;
   updateCaptionStyle();
   updateCount();
   for (const source of ["file", "youtube"]) {
@@ -585,7 +599,7 @@ function updateCount() {
   } else if (count === 0) {
     view["generate-label"].textContent = "0개 선택 적용";
   } else if (state.sourceMode === "youtube") {
-    view["generate-label"].textContent = "ChatGPT에서 vidIQ 가져오기";
+    view["generate-label"].textContent = "이 대화용 요청 복사";
   } else {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
@@ -631,41 +645,64 @@ function clearResults() {
   resultUrls.clear();
 }
 
-function requestInChat(youtubeUrl, count, { minDuration, maxDuration }) {
-  const configured = document.querySelector('meta[name="shortcut-chat-route"]').content;
-  const target = new URL(configured || "https://chatgpt.com/");
+function editingSettings() {
+  return {
+    headline: view["video-headline"].value.trim(),
+    showHeadline: view["show-headline"].checked,
+    autoCaptions: view.captions.checked,
+    language: view["audio-language"].value || "auto",
+    captionStyle: {
+      position: view["caption-position"].value,
+      font: view["caption-font"].value,
+      size: view["caption-size"].value,
+      style: view["caption-style"].value,
+      highlight: view["caption-highlight"].checked,
+      accent: state.accent,
+    },
+  };
+}
+
+async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) {
+  const { headline, showHeadline, autoCaptions, captionStyle } = editingSettings();
   const position = { auto: "포맷 기본", lower: "아래", center: "가운데", upper: "위" };
   const font = { sans: "고딕", serif: "명조", mono: "고정폭" };
   const size = { small: "작게", medium: "보통", large: "크게" };
-  const captionPosition = position[view["caption-position"].value];
-  const captionFont = font[view["caption-font"].value];
-  const captionSize = size[view["caption-size"].value];
-  const captionStyle = view["caption-style"].value === "boxed" ? "어두운 배경" : "외곽선";
-  const highlight = view["caption-highlight"].checked ? "켜기" : "끄기";
+  const captionBackground = captionStyle.style === "boxed" ? "어두운 배경" : "외곽선";
+  const highlight = captionStyle.highlight ? "켜기" : "끄기";
   const language = view["audio-language"].selectedOptions[0].text;
-  const headline = view["video-headline"].value.trim();
-  const captionSettings = view.captions.checked
-    ? `자동 자막은 켜고 ${captionPosition} 배치, ${captionFont}, ${captionSize}, ${captionStyle}, 강조색 ${state.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}로 설정해 주세요.`
+  const captionSettings = autoCaptions
+    ? `자동 자막은 켜고 ${position[captionStyle.position]} 배치, ${font[captionStyle.font]}, ${size[captionStyle.size]}, ${captionBackground}, 강조색 ${captionStyle.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}로 설정해 주세요.`
     : "자동 자막은 꺼 주세요.";
+  let headlineSettings = "상단 제목은 표시하지 말아 주세요.";
+  if (showHeadline) {
+    headlineSettings = state.preset.full
+      ? "인물형 포맷의 상단 제목을 비워 주세요." : "프레임형 포맷의 상단 제목은 각 클립의 발화를 바탕으로 자동 골라 주세요.";
+    if (headline) headlineSettings = `모든 쇼츠에 상단 제목 ${JSON.stringify(headline)}을 사용해 주세요.`;
+  }
   const prompt = [
+    "이 Codex 대화에서 작업 중인 쇼트컷의 편집 엔진으로 쇼츠를 만들어 주세요.",
     "공개 YouTube 원본",
     youtubeUrl,
-    "이 영상은 편집·다운로드 권한이 있습니다.",
-    "vidIQ의 YouTube 가져오기 기능으로 편집용 원본을 가져오고 완료를 확인해 주세요.",
-    "쇼트컷 영상 처리 환경을 사용할 수 있으면, vidIQ로 받은 파일을 쇼트컷 렌더러에 전달해 주세요. vidIQ는 원본 가져오기에만 사용해 주세요.",
+    "vidIQ를 사용해 YouTube 원본을 가져온 뒤 쇼트컷 렌더러로 편집해 주세요.",
     `${state.preset.name} 포맷(${state.preset.id})으로 ${count}개를 만들고, 각 클립 길이는 최소 ${minDuration}초부터 최대 ${maxDuration}초 범위로 맞춰 주세요.`,
-    "내용이 하나로 이어지는 구간을 고르고 주제가 바뀌기 전, 문장이나 장면이 자연스럽게 끝나는 지점에서 잘라 주세요. 길이를 채우려고 무음이나 무관한 장면을 덧붙이지 마세요. 범위에 맞는 구간이 부족하면 가능한 개수와 그 이유를 알려 주세요.",
+    "한 주제가 자연스럽게 끝나는 지점에서 잘라 주세요. 범위와 내용이 맞는 클립만 만들고, 요청한 개수를 채우기 어렵다면 가능한 개수와 이유를 알려 주세요.",
     "이 요청에서 만드는 모든 쇼츠에 동일한 포맷과 자막 스타일을 적용해 주세요.",
-    ...(headline ? [`사용자가 입력한 상단 제목은 ${JSON.stringify(headline)}입니다. 모든 결과에 이 제목을 사용해 주세요.`] : []),
+    headlineSettings,
     captionSettings,
-    "편집이 가능하면 내려받을 수 있는 9:16 MP4를 제공해 주세요. 쇼트컷 실행 환경을 사용할 수 없다면 vidIQ의 임시 원본 다운로드 주소를 알려 주세요. 사용자가 쇼트컷의 ‘vidIQ에서 받은 원본 링크’에 붙여 넣어 편집할 수 있습니다.",
+    "이 대화에서 내려받을 수 있는 세로 9:16 MP4를 제공해 주세요. 편집을 실행할 수 없다면 쇼트컷에서 사용할 vidIQ 원본 다운로드 주소를 알려 주세요.",
   ].join("\n");
-  target.searchParams.set("q", prompt);
-  const link = view["chat-reopen"];
-  link.href = target.href;
-  link.hidden = false;
+  const request = view["chat-request-text"];
+  request.value = prompt;
+  view["chat-request"].hidden = false;
   view["vidiq-source-details"].open = true;
-  window.open(target.href, "_blank", "noopener,noreferrer");
+  try {
+    await navigator.clipboard.writeText(prompt);
+    view["chat-request-status"].textContent = "복사했어요. 이 Codex 대화에 붙여 넣으세요.";
+  } catch {
+    view["chat-request-status"].textContent = "아래 요청문을 복사해 이 Codex 대화에 붙여 넣으세요.";
+    request.focus();
+    request.select();
+  }
 }
 
 function formatTime(seconds) {
@@ -724,7 +761,7 @@ function showResults(job) {
   view["result-notice"].hidden = warnings.length === 0;
   view["result-notice"].textContent = warnings.join("\n");
   view["results-description"].textContent = clips.length ?
-    `${job.name || "원본 영상"}에서 만든 쇼츠예요. 개별 MP4로 받을 수 있어요.` :
+    `${job.name || "원본 영상"}에서 만든 쇼츠예요. ${job.captions ? "자동 자막을 담았어요. " : ""}개별 MP4로 받을 수 있어요.` :
     "완성된 쇼츠를 미리 보고 MP4로 내려받을 수 있어요.";
   view["view-results"].hidden = clips.length === 0;
 }
@@ -757,7 +794,7 @@ async function submitJob(event) {
     return;
   }
   setError("");
-  view["chat-reopen"].hidden = true;
+  view["chat-request"].hidden = true;
 
   if (count === 0) {
     progress("done", 100);
@@ -778,7 +815,7 @@ async function submitJob(event) {
       return;
     }
     view["progress-box"].hidden = true;
-    requestInChat(youtubeUrl, count, durationRange);
+    await copyChatRequest(youtubeUrl, count, durationRange);
     return;
   }
 
@@ -799,7 +836,7 @@ async function submitJob(event) {
       count,
       ...durationRange,
       resolution: 720,
-      headline: view["video-headline"].value.trim(),
+      ...editingSettings(),
       onProgress: progress,
     });
     progress("done", 100);
@@ -840,6 +877,9 @@ for (const field of durationInputs) {
   });
 }
 view["settings-form"].addEventListener("submit", submitJob);
+view["settings-form"].addEventListener("input", () => { view["chat-request"].hidden = true; });
+view["show-headline"].addEventListener("change", updateFormats);
+view["video-headline"].addEventListener("input", updateFormats);
 view["guide-open"].addEventListener("click", () => view.guide.showModal());
 view.guide.addEventListener("click", (event) => {
   if (event.target !== view.guide) return;
