@@ -91,10 +91,11 @@ const maxCount = 20;
 const supportedFileName = /\.(mp4|mov|m4v|mkv|webm)$/i;
 const byId = (id) => document.getElementById(id);
 const view = Object.fromEntries([
-  "format-list", "format-filters", "selected-format", "settings-form", "job-fields", "source-input",
+  "format-list", "format-filters", "format-choice-note", "selected-format", "settings-form", "settings-title", "job-fields", "source-input",
   "source-tabs", "source-tab-file", "source-tab-youtube", "source-panel-file", "source-panel-youtube", "youtube-url",
   "vidiq-source-details", "vidiq-source-url", "vidiq-source-pick",
   "source-drop", "source-pick", "source-remove", "sample-pick", "picked-file", "picked-name",
+  "source-ready-note", "source-preview", "source-preview-video",
   "source-srt-tools", "source-srt-status", "source-srt-input", "source-srt-pick", "source-srt-remove",
   "picked-size", "clip-count", "count-down", "count-up", "captions", "caption-options", "caption-details",
   "caption-toggle-label", "caption-source-note",
@@ -105,6 +106,7 @@ const view = Object.fromEntries([
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
+  "result-history-picker", "result-history-select", "result-storage-status",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
@@ -115,6 +117,7 @@ const state = {
   filter: "all",
   sourceMode: "youtube",
   source: null,
+  sourceFromVidiq: false,
   sourceSrt: null,
   sourceSrtTask: null,
   sampleController: null,
@@ -124,7 +127,18 @@ const state = {
 const formatButtons = new Map();
 const swatchButtons = new Map();
 const resultUrls = new Set();
+const sessionResults = new Map();
+const historyDate = new Intl.DateTimeFormat("ko-KR", {dateStyle: "short", timeStyle: "short"});
+let savedResults = [];
+let displayedResultId = "";
+let resultRevision = 0;
+let historyRevision = 0;
+let restoringResult = false;
+let pendingSaves = 0;
+let unloadGuardActive = false;
+let displayedResultWarnings = [];
 let pendingReview = null;
+let sourcePreviewUrl = "";
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -219,7 +233,7 @@ function updateFormats() {
 }
 
 function selectPreset(preset) {
-  if (state.busy || preset === state.preset) return;
+  if (state.busy || state.sourceMode !== "file" || preset === state.preset) return;
   state.preset = preset;
   resetCaptionStyle();
 }
@@ -404,10 +418,29 @@ function updateSource() {
     view["picked-name"].title = source.name;
     view["picked-size"].textContent = humanBytes(source.size);
   }
+  const preview = view["source-preview-video"];
+  const ready = view["source-ready-note"];
+  if (preview) {
+    preview.pause();
+    if (sourcePreviewUrl) URL.revokeObjectURL(sourcePreviewUrl);
+    sourcePreviewUrl = source ? URL.createObjectURL(source) : "";
+    if (sourcePreviewUrl) preview.src = sourcePreviewUrl;
+    else {
+      preview.removeAttribute("src");
+      preview.load();
+    }
+    view["source-preview"].hidden = !source;
+  }
+  if (ready) {
+    ready.hidden = !source;
+    ready.textContent = source ? (state.sourceFromVidiq
+      ? "vidIQ 원본을 불러왔어요. 아래에서 원본을 확인하고 쇼츠 설정을 선택하세요."
+      : "원본을 미리 보고 쇼츠 설정을 선택하세요.") : "";
+  }
   updateCount();
 }
 
-function setSource(file) {
+function setSource(file, {fromVidiq = false} = {}) {
   if (state.busy || !file) return;
   if (!supportedFileName.test(file.name)) {
     setError("MP4, MOV, M4V, MKV 또는 WebM 영상을 선택해 주세요.");
@@ -421,15 +454,22 @@ function setSource(file) {
   if (state.sampleController) state.sampleController.abort();
   clearSourceSrt();
   state.source = file;
+  state.sourceFromVidiq = fromVidiq;
   updateSource();
   setError("");
 }
 
 function setSourceMode(mode) {
-  if (mode === state.sourceMode) return;
   state.sourceMode = mode;
-  view["file-output-note"].hidden = mode !== "file";
-  view["vidiq-source-details"].hidden = mode !== "youtube";
+  const editing = mode === "file";
+  for (const panel of document.querySelectorAll("[data-editing-only]")) panel.hidden = !editing;
+  view["settings-title"].textContent = editing ? "쇼츠 만들기" : "원본 가져오기";
+  if (view["format-choice-note"]) {
+    view["format-choice-note"].textContent = editing
+      ? "카드를 누르면 포맷이 적용돼요." : "원본을 불러오면 포맷을 적용할 수 있어요.";
+  }
+  view["file-output-note"].hidden = !editing;
+  view["vidiq-source-details"].hidden = editing;
   view["chat-request"].hidden = true;
   updateCaptionStyle();
   updateCount();
@@ -440,7 +480,10 @@ function setSourceMode(mode) {
     tab.setAttribute("aria-selected", String(active));
     view[`source-panel-${source}`].hidden = !active;
   }
-  if (mode !== "file") state.sampleController?.abort();
+  if (!editing) {
+    state.sampleController?.abort();
+    view["source-preview-video"]?.pause();
+  }
   view["youtube-url"].removeAttribute("aria-invalid");
   setError("");
 }
@@ -476,7 +519,7 @@ function canonicalYoutubeUrl(value) {
 }
 
 async function loadVidiqSource() {
-  if (state.busy) return;
+  if (state.busy || state.sourceMode !== "youtube") return;
   const input = view["vidiq-source-url"];
   let url;
   try {
@@ -505,7 +548,7 @@ async function loadVidiqSource() {
       throw new Error("원본을 불러올 수 없어요. ChatGPT에서 다운로드 링크를 다시 받아 주세요.");
     }
     const length = Number(response.headers.get("Content-Length"));
-    const limitMessage = "브라우저에서 최대 250 MB의 영상을 편집할 수 있어요. 큰 파일은 ChatGPT에서 요청을 이어가 주세요.";
+    const limitMessage = "이 원본은 브라우저에서 편집할 수 있는 최대 크기인 250 MB를 넘어요.";
     if (length > maxBytes) {
       await response.body.cancel();
       throw new Error(limitMessage);
@@ -545,8 +588,8 @@ async function loadVidiqSource() {
   }
   if (file) {
     setSourceMode("file");
-    setSource(file);
-    view.generate.focus();
+    setSource(file, {fromVidiq: true});
+    (view["source-ready-note"] || view["source-remove"]).focus();
   }
 }
 
@@ -596,6 +639,7 @@ function initSource() {
   });
   view["youtube-url"].addEventListener("input", () => {
     view["youtube-url"].removeAttribute("aria-invalid");
+    view["chat-request"].hidden = true;
     setError("");
   });
   view["vidiq-source-pick"].addEventListener("click", loadVidiqSource);
@@ -615,6 +659,7 @@ function initSource() {
   view["source-remove"].addEventListener("click", () => {
     clearSourceSrt();
     state.source = null;
+    state.sourceFromVidiq = false;
     updateSource();
     setError("");
     view["source-pick"].focus();
@@ -679,20 +724,22 @@ function readDurationRange() {
 }
 
 function updateCount() {
+  const importing = state.sourceMode === "youtube";
   const count = validCount();
-  const loadingSrt = state.sourceMode === "file" && Boolean(state.sourceSrtTask);
+  const loadingSrt = !importing && Boolean(state.sourceSrtTask);
   updateSourceSrt();
+  for (const button of formatButtons.values()) button.disabled = state.busy || importing;
   view.generate.disabled = state.busy || loadingSrt;
   view["count-down"].disabled = count === 0;
   view["count-up"].disabled = count === maxCount;
-  if (state.busy) {
+  if (importing) {
+    view["generate-label"].textContent = state.busy ? "원본 불러오는 중" : "원본 요청 복사";
+  } else if (state.busy) {
     view["generate-label"].textContent = "쇼츠 생성 중";
   } else if (loadingSrt) {
     view["generate-label"].textContent = "원본 SRT 확인 중";
   } else if (count === 0) {
     view["generate-label"].textContent = "0개 선택 적용";
-  } else if (state.sourceMode === "youtube") {
-    view["generate-label"].textContent = "이 대화용 요청 복사";
   } else if (view.captions.checked && state.sourceSrt) {
     view["generate-label"].textContent = count === null ? "원본 SRT로 초안 만들기" : `원본 SRT로 쇼츠 ${count}개 준비`;
   } else if (view.captions.checked) {
@@ -716,8 +763,33 @@ function setBusy(busy) {
   view["job-fields"].disabled = busy;
   view["source-options"].disabled = busy;
   view["caption-options"].disabled = busy;
-  for (const button of formatButtons.values()) button.disabled = busy;
+  updateHistoryAvailability();
+  syncUnloadGuard();
   updateCount();
+}
+
+function confirmLeavingWork(event) {
+  event.preventDefault();
+  event.returnValue = "";
+}
+
+function syncUnloadGuard() {
+  const needed = state.busy || pendingSaves > 0;
+  if (needed === unloadGuardActive) return;
+  unloadGuardActive = needed;
+  if (needed) window.addEventListener("beforeunload", confirmLeavingWork);
+  else window.removeEventListener("beforeunload", confirmLeavingWork);
+}
+
+async function trackFileSave(save) {
+  pendingSaves++;
+  syncUnloadGuard();
+  try {
+    return await save();
+  } finally {
+    pendingSaves--;
+    syncUnloadGuard();
+  }
 }
 
 function progress(stage, percent) {
@@ -765,36 +837,13 @@ function editingSettings() {
   };
 }
 
-async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }, settings) {
-  const { headline, showHeadline, autoCaptions, glossary, profile, captionStyle } = settings;
-  const position = { auto: "포맷 기본", lower: "아래", center: "가운데", upper: "위" };
-  const font = { sans: "고딕", serif: "명조", mono: "고정폭" };
-  const size = { small: "작게", medium: "보통", large: "크게" };
-  const captionBackground = captionStyle.style === "boxed" ? "어두운 배경" : "외곽선";
-  const highlight = captionStyle.highlight ? "켜기" : "끄기";
-  const language = view["audio-language"].selectedOptions[0].text;
-  const captionSettings = autoCaptions
-    ? `쇼트컷의 로컬 음성 인식으로 ${profile === "quality" ? "고정밀 초안" : "빠른 초안"}을 준비해 주세요. 자막 스타일은 ${position[captionStyle.position]} 배치, ${font[captionStyle.font]}, ${size[captionStyle.size]}, ${captionBackground}, 강조색 ${captionStyle.accent}, 단어 강조 ${highlight}, 음성 언어 ${language}입니다.`
-    : "자동 자막은 꺼 주세요.";
-  let headlineSettings = "상단 제목은 표시하지 말아 주세요.";
-  if (showHeadline) {
-    headlineSettings = state.preset.full
-      ? "인물형 포맷의 상단 제목을 비워 주세요." : "프레임형 포맷의 상단 제목은 각 클립의 발화를 바탕으로 자동 골라 주세요.";
-    if (headline) headlineSettings = `모든 쇼츠에 상단 제목 ${JSON.stringify(headline)}을 사용해 주세요.`;
-  }
+async function copyYoutubeOriginalRequest(youtubeUrl) {
   const prompt = [
-    "이 Codex 대화에서 작업 중인 쇼트컷의 편집 엔진으로 쇼츠를 만들어 주세요.",
-    "공개 YouTube 원본",
+    "vidIQ로 아래 YouTube 영상의 전체 원본 파일을 가져와 주세요.",
     youtubeUrl,
-    "vidIQ를 사용해 YouTube 원본을 가져온 뒤 쇼트컷 렌더러로 편집해 주세요.",
-    `${state.preset.name} 포맷(${state.preset.id})으로 ${count}개를 만들고, 각 클립 길이는 최소 ${minDuration}초부터 최대 ${maxDuration}초 범위로 맞춰 주세요.`,
-    "한 주제가 자연스럽게 끝나는 지점에서 잘라 주세요. 범위와 내용이 맞는 클립만 만들고, 요청한 개수를 채우기 어렵다면 가능한 개수와 이유를 알려 주세요.",
-    "이 요청에서 만드는 모든 쇼츠에 동일한 포맷과 자막 스타일을 적용해 주세요.",
-    headlineSettings,
-    captionSettings,
-    ...(glossary.length ? [`아래 용어는 원음을 확인할 때 참고할 후보입니다. 확실하지 않은 교정은 제안으로만 보여 주세요. ${JSON.stringify(glossary)}`] : []),
-    ...(autoCaptions ? ["자막 초안과 타임코드를 먼저 이 대화에 보여 주세요. 제가 검토한 뒤 확정한 자막으로 세로 9:16 MP4를 렌더링해 주세요."] : ["이 대화에서 내려받을 수 있는 세로 9:16 MP4를 제공해 주세요."]),
-    "편집을 실행할 수 없다면 쇼트컷에서 사용할 vidIQ 원본 다운로드 주소를 알려 주세요.",
+    "영상과 음성이 모두 들어 있는 편집·변환 전 파일을 받은 그대로 사용해 주세요.",
+    "쇼트컷에 붙여 넣을 수 있도록 vidIQ 원본의 임시 다운로드 URL 전체를 이 대화에 알려 주세요.",
+    "이번 요청은 원본 링크를 전달하는 단계에서 완료해 주세요.",
   ].join("\n");
   const request = view["chat-request-text"];
   request.value = prompt;
@@ -802,7 +851,7 @@ async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }, 
   view["vidiq-source-details"].open = true;
   try {
     await navigator.clipboard.writeText(prompt);
-    view["chat-request-status"].textContent = "복사했어요. 이 Codex 대화에 붙여 넣으세요.";
+    view["chat-request-status"].textContent = "복사했어요. 이 Codex 대화에 붙여 넣고 원본 링크를 받아 주세요.";
   } catch {
     view["chat-request-status"].textContent = "아래 요청문을 복사해 이 Codex 대화에 붙여 넣으세요.";
     request.focus();
@@ -842,7 +891,7 @@ function videoSaveOptions(blob, url, filename) {
       button.disabled = true;
       status.textContent = "";
       try {
-        status.textContent = await action();
+        status.textContent = await trackFileSave(action);
       } catch (error) {
         if (error.name !== "AbortError") {
           status.textContent = "저장 창을 사용할 수 없어요. 영상 열기로 다시 시도해 주세요.";
@@ -912,8 +961,97 @@ for (const link of document.querySelectorAll("#samples .result-actions a[downloa
   link.parentElement.after(videoSaveOptions(null, link.href, link.download));
 }
 
+function setResultNotice(messages) {
+  const notice = view["result-notice"];
+  notice.textContent = [...new Set(messages.filter(Boolean))].join("\n");
+  notice.hidden = !notice.textContent;
+}
+
+function setStorageStatus(message, showOnOldPage = false) {
+  if (view["result-storage-status"]) view["result-storage-status"].textContent = message;
+  else if (showOnOldPage) setResultNotice([...displayedResultWarnings, message]);
+}
+
+function updateHistoryAvailability() {
+  const select = view["result-history-select"];
+  if (select) select.disabled = state.busy || restoringResult;
+}
+
+function renderResultHistory() {
+  const picker = view["result-history-picker"];
+  const select = view["result-history-select"];
+  if (!picker || !select) return;
+  const current = Array.from(sessionResults.values(), job => ({
+    id: job.id, name: job.name, count: job.clips.length, createdAt: job.createdAt, sessionOnly: true,
+  }));
+  const entries = [...current, ...savedResults.filter(result => !sessionResults.has(result.id))];
+  entries.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
+  const placeholder = element("option", "", "이전 작업 선택");
+  placeholder.value = "";
+  placeholder.disabled = true;
+  select.replaceChildren(placeholder, ...entries.map(result => {
+    const option = element("option", "", `${result.name} · ${result.count}개 · ${historyDate.format(result.createdAt)}${result.sessionOnly ? " · 현재 탭" : ""}`);
+    option.value = result.id;
+    return option;
+  }));
+  select.value = entries.some(entry => entry.id === displayedResultId) ? displayedResultId : "";
+  picker.hidden = !entries.length;
+  updateHistoryAvailability();
+}
+
+async function restoreResult(id) {
+  if (!id || state.busy || restoringResult) return;
+  const revision = resultRevision;
+  restoringResult = true;
+  updateHistoryAvailability();
+  setStorageStatus("저장한 결과를 불러오는 중이에요.");
+  try {
+    let job = sessionResults.get(id);
+    if (!job) {
+      const {loadResult} = await import("./result-store.mjs");
+      job = await loadResult(id);
+    }
+    if (revision !== resultRevision || state.busy) {
+      setStorageStatus("이전 작업을 선택해 다시 열 수 있어요.");
+      return;
+    }
+    if (!job?.clips?.length) throw new Error("Missing saved result");
+    showResults(job);
+    setStorageStatus(sessionResults.has(id)
+      ? "현재 탭에 있는 결과예요. 파일을 내려받아 보관할 수 있어요."
+      : "이 브라우저에 저장한 결과를 불러왔어요.");
+  } catch {
+    setStorageStatus("이전 작업을 불러오지 못했어요.", true);
+  } finally {
+    restoringResult = false;
+    renderResultHistory();
+  }
+}
+
+async function refreshResultHistory(restoreNewest = false) {
+  const request = ++historyRevision;
+  const revision = resultRevision;
+  try {
+    const {listResults} = await import("./result-store.mjs");
+    const entries = await listResults();
+    if (request !== historyRevision) return;
+    savedResults = entries;
+    renderResultHistory();
+    if (restoreNewest && revision === resultRevision && !state.busy && !view["result-list"].childElementCount && entries.length) {
+      await restoreResult(entries[0].id);
+    }
+  } catch {
+    if (request === historyRevision && restoreNewest && revision === resultRevision) {
+      setStorageStatus("이 브라우저에서 이전 작업을 확인할 수 없어요.", true);
+    }
+  }
+}
+
 function showResults(job) {
   const clips = (job.clips || []).filter((clip) => clip.filename);
+  resultRevision++;
+  displayedResultId = job.id || "";
+  displayedResultWarnings = (job.warnings || []).filter((warning) => typeof warning === "string");
   clearResults();
   view["result-list"].append(...clips.map(resultCard));
   view["result-empty"].hidden = clips.length > 0;
@@ -922,14 +1060,51 @@ function showResults(job) {
   view["results-count"].textContent = clips.length ? `${clips.length}개` : "";
   view["results-badge"].hidden = clips.length === 0;
   view["results-badge"].textContent = String(clips.length);
-  const warnings = (job.warnings || []).filter((warning) => typeof warning === "string");
-  view["result-notice"].hidden = warnings.length === 0;
-  view["result-notice"].textContent = warnings.join("\n");
+  setResultNotice(displayedResultWarnings);
   view["results-description"].textContent = clips.length ?
     `${job.name || "원본 영상"}에서 만든 쇼츠예요. ${job.reviewed && job.captions ? "검토한 자막을 넣었어요. " :
       job.captions ? "자동 자막을 담았어요. " : ""}개별 MP4로 받을 수 있어요.` :
     "완성된 쇼츠를 미리 보고 MP4로 내려받을 수 있어요.";
   view["view-results"].hidden = clips.length === 0;
+  renderResultHistory();
+}
+
+function showCompletedResult(job) {
+  const clips = (job.clips || []).filter(clip => clip.filename);
+  if (!clips.length) {
+    showNoNewResults(job);
+    return;
+  }
+  const result = {...job, clips, name: job.name || "원본 영상", createdAt: Date.now(), id: crypto.randomUUID()};
+  sessionResults.set(result.id, result);
+  showResults(result);
+  setStorageStatus("완성된 결과를 이 브라우저에 저장하는 중이에요.");
+  void trackFileSave(async () => {
+    try {
+      const {saveResult} = await import("./result-store.mjs");
+      const summary = await saveResult(result);
+      sessionResults.delete(result.id);
+      savedResults = [summary, ...savedResults.filter(item => item.id !== summary.id)];
+      renderResultHistory();
+      if (displayedResultId === result.id) setStorageStatus("완성된 결과를 이 브라우저에 저장했어요.");
+      void refreshResultHistory();
+    } catch (error) {
+      const message = error?.name === "QuotaExceededError"
+        ? "브라우저 저장 공간이 부족해요. 현재 탭에서 MP4를 내려받아 보관할 수 있어요."
+        : "이 브라우저에 결과를 저장하지 못했어요. 현재 탭에서 MP4를 내려받을 수 있어요.";
+      setStorageStatus(message, true);
+    }
+  });
+}
+
+function showNoNewResults(job) {
+  if (!view["result-list"].childElementCount) {
+    showResults({...job, clips: []});
+    return;
+  }
+  const message = job.count === 0 || job.selection === "skipped"
+    ? "0개를 선택해 새 영상을 생성하지 않았어요." : "이번 작업에서 생성된 쇼츠가 없어요.";
+  setResultNotice([...displayedResultWarnings, ...(job.warnings || []), message]);
 }
 
 function showPreparing() {
@@ -964,7 +1139,7 @@ async function openCaptionDraft(source, renderer, draft, options) {
       });
       pendingReview = null;
       progress("done", 100);
-      showResults({...result, name: source.name, count: options.count});
+      showCompletedResult({...result, name: source.name, count: options.count});
       requestAnimationFrame(() => view["result-list"].scrollIntoView({block: "nearest"}));
     } catch (error) {
       view["progress-box"].hidden = true;
@@ -972,10 +1147,10 @@ async function openCaptionDraft(source, renderer, draft, options) {
     } finally {
       setBusy(false);
     }
-  }, async snapshot => {
+  }, snapshot => trackFileSave(async () => {
     const fingerprint = await renderer.fingerprintBrowserSource(source);
     await saveCaptionDraft(fingerprint, snapshot, options);
-  }, options.profile, !options.sourceCaptionSignature && typeof renderer.recheckBrowserCaption === "function"
+  }), options.profile, !options.sourceCaptionSignature && typeof renderer.recheckBrowserCaption === "function"
     ? (clip, cue, controls) => renderer.recheckBrowserCaption(source, draft, clip, cue, controls)
     : undefined);
   pendingReview = {source, settingsKey: JSON.stringify(options), editor};
@@ -1026,7 +1201,8 @@ async function restoreSavedDraft() {
       return;
     }
     restoreDraftSettings(saved.options, preset);
-    await openCaptionDraft(source, renderer, saved.draft, saved.options);
+    const draft = await renderer.restoreSourceVideoStart(source, saved.draft);
+    await openCaptionDraft(source, renderer, draft, saved.options);
   } catch {
     setError("저장된 검토본을 열지 못했어요. 원본을 확인하거나 새 자막 초안을 만들어 주세요.");
   } finally {
@@ -1037,34 +1213,8 @@ async function restoreSavedDraft() {
 async function submitJob(event) {
   event.preventDefault();
   if (state.busy || (state.sourceMode === "file" && state.sourceSrtTask)) return;
-  const count = validCount();
-  if (count === null) {
-    setError("생성 개수는 0부터 20까지의 정수로 입력해 주세요.");
-    view["clip-count"].focus();
-    return;
-  }
   setError("");
   view["chat-request"].hidden = true;
-
-  if (count === 0) {
-    progress("done", 100);
-    showResults({ count, clips: [], selection: "skipped" });
-    return;
-  }
-
-  const durationRange = readDurationRange();
-  if (!durationRange) return;
-  const edits = editingSettings();
-  const srtFile = state.sourceMode === "file" ? state.sourceSrt : null;
-  const sourceSrt = edits.autoCaptions ? srtFile : null;
-  if (srtFile) edits.glossary = [];
-  if (edits.glossary.length > 20) {
-    view["caption-details"].open = true;
-    view["caption-glossary"].setAttribute("aria-invalid", "true");
-    setError("용어 힌트는 20개까지 입력할 수 있어요.");
-    view["caption-glossary"].focus();
-    return;
-  }
   if (state.sourceMode === "youtube") {
     const input = view["youtube-url"];
     const youtubeUrl = canonicalYoutubeUrl(input.value);
@@ -1076,10 +1226,35 @@ async function submitJob(event) {
       return;
     }
     view["progress-box"].hidden = true;
-    await copyChatRequest(youtubeUrl, count, durationRange, edits);
+    await copyYoutubeOriginalRequest(youtubeUrl);
     return;
   }
 
+  const count = validCount();
+  if (count === null) {
+    setError("생성 개수는 0부터 20까지의 정수로 입력해 주세요.");
+    view["clip-count"].focus();
+    return;
+  }
+  if (count === 0) {
+    progress("done", 100);
+    showNoNewResults({ count, clips: [], selection: "skipped" });
+    return;
+  }
+
+  const durationRange = readDurationRange();
+  if (!durationRange) return;
+  const edits = editingSettings();
+  const srtFile = state.sourceSrt;
+  const sourceSrt = edits.autoCaptions ? srtFile : null;
+  if (srtFile) edits.glossary = [];
+  if (edits.glossary.length > 20) {
+    view["caption-details"].open = true;
+    view["caption-glossary"].setAttribute("aria-invalid", "true");
+    setError("용어 힌트는 20개까지 입력할 수 있어요.");
+    view["caption-glossary"].focus();
+    return;
+  }
   if (!state.source) {
     setError("먼저 원본 영상을 선택해 주세요.");
     view["source-pick"].focus();
@@ -1103,7 +1278,6 @@ async function submitJob(event) {
 
   setBusy(true);
   if (!view["result-list"].childElementCount) showPreparing();
-  view["view-results"].hidden = true;
   progress("loading", 0);
   try {
     const renderer = await import("./browser-render.js");
@@ -1113,7 +1287,7 @@ async function submitJob(event) {
       });
       if (!draft.clips.length) {
         progress("done", 100);
-        showResults({count, clips: [], warnings: draft.warnings, name: source.name});
+        showNoNewResults({count, clips: [], warnings: draft.warnings, name: source.name});
         return;
       }
       await openCaptionDraft(source, renderer, draft, options);
@@ -1121,7 +1295,7 @@ async function submitJob(event) {
     }
     const result = await renderer.renderBrowserClips(source, {...options, onProgress: progress});
     progress("done", 100);
-    showResults({ ...result, name: source.name, count });
+    showCompletedResult({ ...result, name: source.name, count });
   } catch (error) {
     const message = /dynamically imported module|module script/i.test(error.message)
       ? "영상 처리 도구를 불러오지 못했어요. 페이지를 새로 열어 다시 시도해 주세요."
@@ -1159,7 +1333,7 @@ for (const field of durationInputs) {
 }
 view["settings-form"].addEventListener("submit", submitJob);
 view["restore-review"].addEventListener("click", restoreSavedDraft);
-view["settings-form"].addEventListener("input", () => { view["chat-request"].hidden = true; });
+view["result-history-select"]?.addEventListener("change", event => { void restoreResult(event.target.value); });
 view.captions.addEventListener("change", updateCount);
 view["show-headline"].addEventListener("change", updateFormats);
 view["video-headline"].addEventListener("input", updateFormats);
@@ -1177,4 +1351,5 @@ view.guide.addEventListener("click", (event) => {
 });
 window.addEventListener("hashchange", syncNav);
 syncNav();
-updateCount();
+setSourceMode(state.sourceMode);
+void refreshResultHistory(true);

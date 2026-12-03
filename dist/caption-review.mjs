@@ -5,6 +5,7 @@ const FRAME_SECONDS = 1 / 30;
 const MAX_CUES = 700;
 const MIN_RECHECK_SECONDS = .5;
 const MAX_RECHECK_SECONDS = 12;
+const profiles = {precise:"정밀 초안", quality:"표준 초안", fast:"빠른 초안"};
 
 function roundedSeconds(value) {
   return Number.isFinite(value) ? Math.round(value * 1000000) / 1000000 : "";
@@ -28,6 +29,24 @@ function clipDuration(clip) {
 function validCueTime(cue, duration) {
   return Number.isFinite(cue.start) && Number.isFinite(cue.end)
     && cue.start >= 0 && cue.end - cue.start >= FRAME_SECONDS - TIME_EPSILON && cue.end <= duration + TIME_EPSILON;
+}
+
+function shiftedCues(clip, offset) {
+  const duration = clipDuration(clip);
+  const cues = [];
+  let edgeTrimmed = false;
+  let previousEnd = 0;
+  for (const cue of clip.cues) {
+    const from = roundedSeconds(cue.start + offset);
+    const to = roundedSeconds(cue.end + offset);
+    const start = Math.max(0, from);
+    const end = roundedSeconds(Math.min(duration, to));
+    if (!validCueTime(cue, duration) || !validCueTime({start,end},duration) || start < previousEnd) return null;
+    cues.push({...cue,start,end,words:[],timing:"manual"});
+    edgeTrimmed ||= start !== from || end !== to;
+    previousEnd = end;
+  }
+  return {cues,edgeTrimmed};
 }
 
 export function cueIssues(clip, metrics) {
@@ -149,7 +168,14 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   const eventScope = new AbortController();
   const on = (node, name, callback) => node.addEventListener(name, callback, {signal: eventScope.signal});
   const ui = Object.fromEntries([...dialog.querySelectorAll("[data-review]")].map(node => [node.dataset.review, node]));
+  const sync = {
+    controls:ui["sync-controls"], step:ui["sync-step"], status:ui["sync-status"],
+    earlier:ui["sync-earlier"], later:ui["sync-later"], undo:ui["sync-undo"],
+  };
+  // An open tab can load this module after the site is updated, with the older dialog still in place.
+  const hasSyncControls = Object.values(sync).every(Boolean);
   const videoUrl = URL.createObjectURL(file);
+  const videoStart = Number.isFinite(draft.source?.videoStart) ? draft.source.videoStart : 0;
   const metrics = captionMeasurer(draft.settings?.width || 720, draft.settings?.captionStyle || {});
   let index = 0;
   let replayEnd = null;
@@ -160,6 +186,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   let rechecking = null;
   let revision = 0;
   let rows = [];
+  const syncUndo = new WeakMap();
   const recheckMessages = new WeakMap();
   const canRecheck = typeof onRecheck === "function" && Array.isArray(draft.settings?.glossary) && draft.settings.glossary.length > 0;
   const current = () => draft.clips[index];
@@ -169,13 +196,28 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui.error.hidden = !message;
   }
 
-  function seekTo(seconds) {
-    const clip = current();
-    const time = Math.max(0, Math.min(clipDuration(clip), seconds));
+  function clipTime(seconds) {
+    return Math.max(0, Math.min(clipDuration(current()), seconds));
+  }
+
+  function playbackTime() {
+    return ui.video.currentTime - (videoStart + current().start);
+  }
+
+  function updatePlayhead(time) {
+    const label = timeCode(time);
     ui.seek.value = time;
-    ui["seek-time"].textContent = timeCode(time);
-    if (ui.video.readyState > 0) ui.video.currentTime = clip.start + time;
+    if (ui["seek-time"].textContent !== label) {
+      ui["seek-time"].textContent = label;
+      ui.seek.setAttribute("aria-valuetext", label);
+    }
     showCaption(time);
+  }
+
+  function seekTo(seconds) {
+    const time = clipTime(seconds);
+    if (ui.video.readyState > 0) ui.video.currentTime = videoStart + current().start + time;
+    updatePlayhead(time);
   }
 
   function showCaption(time) {
@@ -186,16 +228,19 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   }
 
   function updateTime() {
-    const clip = current();
-    const absolute = ui.video.currentTime;
-    const time = Math.max(0, Math.min(clipDuration(clip), absolute - clip.start));
-    if (!ui.video.paused && absolute >= (replayEnd ?? clip.end) - TIME_EPSILON) {
+    const elapsed = playbackTime();
+    const duration = clipDuration(current());
+    if (elapsed < -.001 || elapsed > duration + .001) {
+      replayEnd = null;
+      ui.video.pause();
+      seekTo(elapsed);
+      return;
+    }
+    if (!ui.video.paused && elapsed >= (replayEnd ?? duration) - TIME_EPSILON) {
       replayEnd = null;
       ui.video.pause();
     }
-    ui.seek.value = time;
-    ui["seek-time"].textContent = timeCode(time);
-    showCaption(time);
+    updatePlayhead(clipTime(elapsed));
   }
 
   function updateWhilePlaying() {
@@ -205,8 +250,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
 
   async function replay(cue) {
     if (!validCueTime(cue, clipDuration(current()))) return;
-    const clip = current();
-    replayEnd = Math.min(clip.end, clip.start + cue.end + .35);
+    replayEnd = Math.min(clipDuration(current()), cue.end + .35);
     seekTo(Math.max(0, cue.start - .35));
     try {
       await ui.video.play();
@@ -240,13 +284,21 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     const clip = current();
     const issues = cueIssues(clip, metrics);
     if (issues.size) markChanged(clip);
-    for (const {cue, row, error, text, updateRecheck} of rows) {
+    for (const {cue, row, error, text, updateRecheck, timingButtons} of rows) {
       const problem = issues.get(cue.id) || "";
       row.classList.toggle("has-error", Boolean(problem));
       error.textContent = problem;
       error.hidden = !problem;
       text.setAttribute("aria-invalid", String(Boolean(problem)));
+      for (const button of timingButtons) button.disabled = ui.video.readyState === 0 || finalizing || importing;
       updateRecheck();
+    }
+    if (hasSyncControls) {
+      const syncBusy = finalizing || importing || saving || Boolean(rechecking);
+      sync.controls.hidden = !rows.length;
+      sync.earlier.disabled = sync.later.disabled = sync.step.disabled = syncBusy;
+      sync.undo.hidden = !syncUndo.has(clip);
+      sync.undo.disabled = syncBusy;
     }
     ui.approve.checked = Boolean(clip.reviewed);
     ui.approve.disabled = Boolean(issues.size) || finalizing || importing;
@@ -256,7 +308,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui.status.textContent = `${draft.clips.length}개 중 ${reviewed}개 검토 완료`;
     ui.finalize.disabled = reviewed !== draft.clips.length || finalizing || importing || saving || Boolean(rechecking);
     ui["save-draft"].disabled = finalizing || importing || saving || Boolean(rechecking);
-    showCaption(Math.max(0, ui.video.currentTime - clip.start));
+    showCaption(clipTime(playbackTime()));
   }
 
   function markChanged(clip) {
@@ -264,9 +316,58 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     clip.allowEmpty = false;
   }
 
-  function noteChange() {
+  function noteChange(clip = current()) {
     revision += 1;
+    syncUndo.delete(clip);
+    if (clip === current()) syncStatus("");
     ui["storage-status"].textContent = "";
+  }
+
+  function syncStatus(message, error = false) {
+    if (!hasSyncControls) return;
+    sync.status.textContent = message;
+    sync.status.hidden = !message;
+    sync.status.classList.toggle("has-error", error);
+  }
+
+  function shiftCaptions(direction) {
+    const input = sync.step;
+    if (!input.validity.valid) {
+      input.setAttribute("aria-invalid", "true");
+      syncStatus("이동 간격은 0.01초부터 10초까지 입력해 주세요.", true);
+      input.focus();
+      return;
+    }
+    const clip = current();
+    if (!clip.cues.length) return;
+    const seconds = input.valueAsNumber;
+    const updated = shiftedCues(clip, seconds * direction);
+    if (!updated) {
+      syncStatus("자막이 클립을 벗어나거나 시간이 겹쳐요. 더 작은 간격을 쓰거나 가장자리 자막의 시간을 확인하세요.", true);
+      return;
+    }
+    ui.video.pause();
+    const before = clip.cues;
+    clip.cues = updated.cues;
+    markChanged(clip);
+    noteChange(clip);
+    syncUndo.set(clip, before);
+    renderRows();
+    const moved = `자막을 ${seconds}초 ${direction < 0 ? "앞당겼어요." : "늦췄어요."}`;
+    syncStatus(updated.edgeTrimmed ? `${moved} 클립 경계에 닿은 자막의 표시 시간을 줄였어요.` : moved);
+  }
+
+  function undoShift() {
+    const clip = current();
+    const before = syncUndo.get(clip);
+    if (!before) return;
+    ui.video.pause();
+    clip.cues = before;
+    markChanged(clip);
+    noteChange(clip);
+    renderRows();
+    syncStatus("직전 싱크 이동을 취소했어요.");
+    sync.step.focus();
   }
 
   function editCue(cue, key, value) {
@@ -452,7 +553,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       }
       cue.corrections = proposals.filter(item => !(matching(item) && item.status === "pending"));
       cue.corrections.push(next);
-      noteChange();
+      noteChange(clip);
       recheckMessages.set(cue, "원음을 바탕으로 새 제안을 추가했어요. 적용하기 전까지 문구는 그대로예요.");
       if (current() === clip) rows.find(row => row.cue === cue)?.updateCorrections(true);
     } catch {
@@ -502,6 +603,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       recheckStatus.hidden = !message;
     }
     const times = makeElement("div", "review-cue-times");
+    const timingButtons = [];
     for (const [key, label] of [["start", "시작 (초)"], ["end", "끝 (초)"]]) {
       const input = makeElement("input");
       input.type = "number";
@@ -511,8 +613,25 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       input.step = "any";
       input.value = roundedSeconds(cue[key]);
       input.setAttribute("aria-label", `자막 ${rowIndex + 1} ${label}`);
-      times.append(labeledInput(label, input));
       on(input, "input", () => editCue(cue, key, input.valueAsNumber));
+      const labeled = labeledInput(label, input);
+      if (!hasSyncControls) {
+        times.append(labeled);
+        continue;
+      }
+      const field = makeElement("div", "review-cue-time");
+      const usePlayhead = makeElement("button", "text-button", "현재 위치 적용");
+      usePlayhead.type = "button";
+      usePlayhead.setAttribute("aria-label", `자막 ${rowIndex + 1} ${key === "start" ? "시작" : "끝"}을 재생 위치에 맞추기`);
+      field.append(labeled,usePlayhead);
+      times.append(field);
+      timingButtons.push(usePlayhead);
+      on(usePlayhead, "click", () => {
+        ui.video.pause();
+        const time = roundedSeconds(clipTime(playbackTime()));
+        editCue(cue, key, time);
+        input.value = time;
+      });
     }
     const text = makeElement("textarea");
     text.rows = 2;
@@ -564,7 +683,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       renderRows();
       (rows[Math.min(rowIndex, rows.length - 1)]?.text || ui.add).focus();
     });
-    return {cue, row, error, text, updateRecheck, updateCorrections};
+    return {cue, row, error, text, updateRecheck, updateCorrections, timingButtons};
   }
 
   function renderRows() {
@@ -590,15 +709,16 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     const actualProfile = clip.captionProfile || draft.captionProfile;
     const profileLabel = actualProfile === "imported" ? "자막 출처 · 원본 SRT"
       : actualProfile === "unavailable" ? "음성 인식을 완료하지 못했어요."
-      : actualProfile === "fast" && requestedProfile === "quality" ? "인식 모드 · 고정밀 모델 대신 빠른 초안으로 전환"
-      : actualProfile === "quality" && clip.audioStatus === "captioned" ? "인식 모드 · 고정밀 초안"
-      : actualProfile === "fast" && clip.audioStatus === "captioned" ? "인식 모드 · 빠른 초안" : "";
+      : profiles[actualProfile] && profiles[requestedProfile] && actualProfile !== requestedProfile
+        ? `인식 모드 · ${profiles[requestedProfile]} 대신 ${profiles[actualProfile]} 사용`
+        : profiles[actualProfile] && clip.audioStatus === "captioned" ? `인식 모드 · ${profiles[actualProfile]}` : "";
     ui["caption-profile"].textContent = profileLabel;
     ui["caption-profile"].hidden = !profileLabel;
     ui["clip-time"].textContent = `원본 ${timeCode(clip.start)} – ${timeCode(clip.end)}`;
     ui.seek.max = clipDuration(clip);
     seekTo(0);
     notifyError("");
+    syncStatus("");
     renderRows();
     drawWaveform();
   }
@@ -611,7 +731,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     }
     const duration = clipDuration(clip);
     const lastEnd = clip.cues.at(-1)?.end;
-    const playhead = Math.max(0, Math.min(duration, ui.video.currentTime - clip.start));
+    const playhead = clipTime(playbackTime());
     const start = Number.isFinite(lastEnd) && lastEnd < duration ? lastEnd : Math.min(playhead, Math.max(0, duration - .5));
     clip.cues.push({id: crypto.randomUUID(), start, end: Math.min(duration, start + 1.5), text: "",
       originalText: "", words: [], flags: [], timing: "manual"});
@@ -718,6 +838,17 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   });
   on(dialog, "cancel", event => { if (finalizing) event.preventDefault(); });
   on(ui.add, "click", addCue);
+  if (hasSyncControls) {
+    sync.step.value = "0.1";
+    sync.step.removeAttribute("aria-invalid");
+    on(sync.earlier, "click", () => shiftCaptions(-1));
+    on(sync.later, "click", () => shiftCaptions(1));
+    on(sync.undo, "click", undoShift);
+    on(sync.step, "input", () => {
+      sync.step.removeAttribute("aria-invalid");
+      syncStatus("");
+    });
+  }
   on(ui["load-srt"], "click", () => ui.srt.click());
   on(ui["save-srt"], "click", saveSrt);
   on(ui.srt, "change", async () => {
@@ -732,7 +863,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       if (eventScope.signal.aborted) return;
       clip.cues = cues;
       markChanged(clip);
-      noteChange();
+      noteChange(clip);
       if (current() === clip) {
         notifyError("");
         renderRows();
@@ -761,9 +892,13 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     replayEnd = null;
     seekTo(clipDuration(current()) * (event.clientX - box.left) / box.width);
   });
-  on(ui.video, "loadedmetadata", () => seekTo(ui.seek.valueAsNumber));
+  on(ui.video, "loadedmetadata", () => {
+    seekTo(ui.seek.valueAsNumber);
+    approvalState();
+  });
   on(ui.video, "play", () => {
-    if (ui.video.currentTime < current().start || ui.video.currentTime >= current().end) seekTo(0);
+    const elapsed = playbackTime();
+    if (elapsed < -.001 || elapsed >= clipDuration(current())) seekTo(0);
     window.cancelAnimationFrame(frame);
     updateWhilePlaying();
   });
@@ -775,6 +910,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   on(ui.video, "error", () => {
     ui["preview-error"].textContent = "이 브라우저에서 원본 영상을 재생하지 못했어요.";
     ui["preview-error"].hidden = false;
+    approvalState();
   });
   on(window, "resize", drawWaveform);
   selectClip();

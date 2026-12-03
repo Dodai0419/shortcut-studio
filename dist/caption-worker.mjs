@@ -2,6 +2,7 @@ const TRANSFORMERS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7
 const ONNX_RUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/ort.webgpu.min.mjs";
 const SILERO = "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx";
 const PROFILES = {
+  precise: {id: "Xenova/whisper-small", revision: "2d67713f236afa48a18992566e7647f6ca848e13", bytes: 251_500_000},
   quality: {id: "Xenova/whisper-base", revision: "64da57285918e20ea79ea5c88eed7197933abaa8", bytes: 79_800_000},
   fast: {id: "Xenova/whisper-tiny", revision: "5332fcc35e32a33b86612b9a57a89be7906102b1", bytes: 43_700_000},
 };
@@ -12,6 +13,7 @@ const VAD_STEP = 512;
 const VAD_CONTEXT = 64;
 const VAD_END_GAP = .24 * SAMPLE_RATE;
 const VAD_MIN_CONFIDENT = .256 * SAMPLE_RATE;
+const SPEECH_BLOCK_LIMIT = 24 * SAMPLE_RATE;
 
 let vadPromise;
 let speechModelPromise;
@@ -90,14 +92,25 @@ function speechBlocks(spans, length) {
     const paddedStart = Math.max(0, start - .16 * SAMPLE_RATE);
     const paddedEnd = Math.min(length, end + .20 * SAMPLE_RATE);
     const previous = blocks.at(-1);
-    if (previous && paddedStart - previous[1] <= 1.5 * SAMPLE_RATE) previous[1] = paddedEnd;
-    else blocks.push([paddedStart, paddedEnd]);
+    if (previous && paddedStart - previous[1] <= 1.5 * SAMPLE_RATE && paddedEnd - previous[0] <= SPEECH_BLOCK_LIMIT) {
+      previous[1] = paddedEnd;
+      continue;
+    }
+    // Split long passages only between detected speech spans. Shared padding must
+    // not transcribe the same audio twice when two neighboring blocks meet.
+    if (previous && paddedStart < previous[1]) {
+      const boundary = Math.round((paddedStart + previous[1]) / 2);
+      previous[1] = boundary;
+      blocks.push([boundary, paddedEnd]);
+    } else {
+      blocks.push([paddedStart, paddedEnd]);
+    }
   }
   return blocks;
 }
 
 async function selectBackend(profile, preference) {
-  if (profile === "fast" || preference === "wasm") return "wasm";
+  if (profile !== "quality" || preference === "wasm") return "wasm";
   const gpu = self.navigator?.gpu;
   if (!gpu) return "wasm";
   let adapter;
@@ -146,7 +159,7 @@ function loadSpeechModel(profile, backendPreference) {
       },
     });
     const outputNames = model.model.sessions.decoder_model_merged.outputNames;
-    const wordTiming = profile === "quality" && outputNames.some(name => name.startsWith("cross_attentions."));
+    const wordTiming = profile !== "fast" && outputNames.some(name => name.startsWith("cross_attentions."));
     progress("loading-model", {progress: 100, wordTiming, backend: speechBackend});
     return {model, Tensor, wordTiming};
   })();
@@ -205,7 +218,7 @@ function sentenceCues(chunks, offset, duration, spans) {
   return cues;
 }
 
-function modelWords(chunks, offset, duration) {
+function modelWords(chunks, offset, duration, spans) {
   const words = [];
   for (const chunk of chunks) {
     if (!Array.isArray(chunk.timestamp) || chunk.timestamp.length !== 2 ||
@@ -213,7 +226,9 @@ function modelWords(chunks, offset, duration) {
     const text = normalizeText(chunk.text);
     const start = offset + Math.max(0, chunk.timestamp[0]);
     const end = offset + Math.min(duration, chunk.timestamp[1]);
-    if (text && end > start) words.push({text, start, end, timing: "model"});
+    if (text && end > start && (!/[\p{L}\p{N}]/u.test(text) || overlapsSpeech(start, end, spans))) {
+      words.push({text, start, end, timing: "model"});
+    }
   }
   return words;
 }
@@ -258,14 +273,18 @@ async function blockCues(model, audio, options, offset, spans, wordTiming) {
   const result = await model(audio, {...options, return_timestamps: wordTiming ? "word" : true});
   const transcript = recognizedText(result);
   if (!transcript) return [];
-  const audioCue = {start: offset, end: offset + duration, text: transcript, flags: ["자막 구간 시간 확인"]};
+  const blockEnd = offset + duration;
+  const blockSpeech = spans.filter(([start, end]) => start / SAMPLE_RATE < blockEnd && end / SAMPLE_RATE > offset);
+  const start = blockSpeech.length ? Math.max(offset, blockSpeech[0][0] / SAMPLE_RATE - .08) : offset;
+  const end = blockSpeech.length ? Math.min(blockEnd, blockSpeech.at(-1)[1] / SAMPLE_RATE + .08) : blockEnd;
+  const audioCue = {start, end, text: transcript, flags: ["자막 구간 시간 확인"]};
 
   if (!wordTiming) {
     const segments = sentenceCues(result.chunks || [], offset, duration, spans);
     return coversTranscript(segments, transcript) ? segments : [audioCue];
   }
 
-  const words = modelWords(result.chunks || [], offset, duration);
+  const words = modelWords(result.chunks || [], offset, duration, spans);
   const aligned = wordCues(words, spans);
   if (coversTranscript(words, transcript) && coversTranscript(aligned, transcript)) return aligned;
 

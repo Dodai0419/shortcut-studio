@@ -4,7 +4,7 @@ import test from "node:test";
 import {runInNewContext} from "node:vm";
 
 const worker = readFileSync(new URL("../dist/caption-worker.mjs", import.meta.url), "utf8");
-const blockCues = runInNewContext(`${worker}\nblockCues;`, {self: {addEventListener() {}}});
+const {blockCues, speechBlocks} = runInNewContext(`${worker}\n({blockCues, speechBlocks});`, {self: {addEventListener() {}}});
 const sampleRate = 16_000;
 const offset = 3;
 const duration = 5;
@@ -86,4 +86,21 @@ test("segment-only recognition preserves missing cue text and keeps non-speech d
   assert.deepEqual(cues, [{start: 3, end: 8, text: aloud, flags: ["자막 구간 시간 확인"]}]);
   const noise = await decode([{text: "[박수]", chunks: [{text: "[박수]", timestamp: [0, 1]}]}]);
   assert.deepEqual(noise.cues, []);
+});
+
+test("a long passage is split at a detected pause without decoding shared padding twice", () => {
+  const blocks = speechBlocks([[0, 12], [12.25, 23.75], [24, 34]].map(span => span.map(t => t * sampleRate)), 35 * sampleRate);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0][1], blocks[1][0]);
+  assert.ok(blocks[0][1] > 23.75 * sampleRate && blocks[1][0] < 24 * sampleRate);
+});
+
+test("word timing in silence is not treated as aligned and loose timing stays inside detected speech", async () => {
+  const result = await blockCues(async (_, {return_timestamps}) => return_timestamps === "word"
+    ? {text: "확인했습니다.", chunks: [{text: "확인했습니다.", timestamp: [.1, .5]}]}
+    : {text: "확인했습니다.", chunks: []}, pcm, {}, offset, [[4 * sampleRate, 6 * sampleRate]], true);
+  assert.equal(result[0].text, "확인했습니다.");
+  assert.equal(result[0].start, 3.92);
+  assert.equal(result[0].end, 6.08);
+  assert.equal(result[0].words, undefined);
 });

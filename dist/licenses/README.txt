@@ -12,6 +12,8 @@ Xenova Whisper Tiny ONNX — Apache License 2.0
 https://huggingface.co/Xenova/whisper-tiny/tree/5332fcc35e32a33b86612b9a57a89be7906102b1
 Xenova Whisper Base ONNX — Apache License 2.0
 https://huggingface.co/Xenova/whisper-base/tree/64da57285918e20ea79ea5c88eed7197933abaa8
+Xenova Whisper Small ONNX — Apache License 2.0
+https://huggingface.co/Xenova/whisper-small/tree/2d67713f236afa48a18992566e7647f6ca848e13
 Silero VAD 6.3 — MIT License
 https://github.com/snakers4/silero-vad/tree/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01
 ONNX Runtime Web — MIT License

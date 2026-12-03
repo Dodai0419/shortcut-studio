@@ -6,6 +6,7 @@ const RECHECK_AUDIO_LIMIT = 12 * SAMPLE_RATE;
 const MODEL_ERROR = "음성 인식 모델을 불러오거나 실행할 수 없습니다. 인터넷 연결과 브라우저를 확인해 주세요.";
 const VAD_ERROR = "음성 구간 감지 모델을 사용할 수 없어 자막을 만들 수 없습니다. 인터넷 연결과 브라우저를 확인해 주세요.";
 const WEBGPU_FALLBACK = "그래픽 가속을 사용할 수 없어 Whisper Base를 CPU에서 계속 실행합니다.";
+const PRECISE_DOWNGRADE = "Whisper Small을 실행할 수 없어 표준 인식 모델(Whisper Base)로 전환했습니다.";
 const DOWNGRADE = "Whisper Base를 실행할 수 없어 빠른 인식 모델(Whisper Tiny)로 전환했습니다. 일부 한국어 표현의 인식 정확도가 낮아질 수 있습니다.";
 
 class SpeechError extends Error {
@@ -103,11 +104,11 @@ function createWorker() {
 }
 
 async function processSpeechWindows(clips, {
-  onProgress, onWarning, signal, language = "auto", profile = "quality", backend = "auto", allowFallback = true,
+  onProgress, onWarning, signal, language = "ko", profile = "quality", backend = "auto", allowFallback = true,
 } = {}, glossary) {
   if (signal?.aborted) throw abortReason(signal);
   if (!clips.length) return [];
-  if (profile !== "quality" && profile !== "fast") throw new TypeError("지원하는 음성 인식 모델을 선택해 주세요.");
+  if (!["precise", "quality", "fast"].includes(profile)) throw new TypeError("지원하는 음성 인식 모델을 선택해 주세요.");
   if (!["auto", "wasm", "webgpu"].includes(backend)) throw new TypeError("지원하는 음성 인식 처리 방식을 선택해 주세요.");
   if (typeof Worker !== "function" || typeof WebAssembly !== "object") {
     throw new Error("이 브라우저에서는 기기 내 음성 인식을 사용할 수 없습니다.");
@@ -152,24 +153,26 @@ async function processSpeechWindows(clips, {
         onProgress?.({...warning, stage: "fallback", progress: 0, clipIndex, clipCount});
       };
       let cues;
-      try {
+      while (true) {
         try {
           cues = await read();
+          break;
         } catch (error) {
-          if (signal?.aborted || error?.code !== "webgpu-unavailable" || activeBackend === "wasm") throw error;
-          activeBackend = "wasm";
-          announce({code: "asr-backend-fallback", message: WEBGPU_FALLBACK, profile: activeProfile, backend: activeBackend});
+          if (signal?.aborted) throw error;
+          if (error?.code === "webgpu-unavailable" && activeBackend !== "wasm") {
+            activeBackend = "wasm";
+            announce({code: "asr-backend-fallback", message: WEBGPU_FALLBACK, profile: activeProfile, backend: activeBackend});
+          } else if (error?.code === "asr-unavailable" && activeProfile !== "fast" && allowFallback && (onWarning || onProgress)) {
+            const isPrecise = activeProfile === "precise";
+            activeProfile = isPrecise ? "quality" : "fast";
+            activeBackend = "wasm";
+            announce({code: "asr-profile-downgrade", message: isPrecise ? PRECISE_DOWNGRADE : DOWNGRADE,
+              requestedProfile: profile, profile: activeProfile, backend: activeBackend});
+          } else {
+            throw error;
+          }
           resetWorker();
-          cues = await read();
         }
-      } catch (error) {
-        if (signal?.aborted || error?.code !== "asr-unavailable" || activeProfile !== "quality" ||
-          !allowFallback || (!onWarning && !onProgress)) throw error;
-        activeProfile = "fast";
-        activeBackend = "wasm";
-        announce({code: "asr-profile-downgrade", message: DOWNGRADE, requestedProfile: profile, profile: activeProfile, backend: activeBackend});
-        resetWorker();
-        cues = await read();
       }
       result.push(cues);
       onProgress?.({stage: "transcribing", progress: Math.floor(clipIndex / clipCount * 100), clipIndex, clipCount, profile: activeProfile});

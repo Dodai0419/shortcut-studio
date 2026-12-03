@@ -39,6 +39,22 @@ export async function sourceFingerprint(source) {
   return sourceFingerprints.get(source);
 }
 
+export async function restoreSourceVideoStart(source, draft) {
+  if (Number.isFinite(draft?.source?.videoStart)) return draft;
+  if (!(source instanceof Blob) || draft?.source?.fingerprint !== await sourceFingerprint(source)) {
+    throw new Error("검수한 원본과 같은 파일을 선택해 주세요.");
+  }
+  const input = new Input({formats:ALL_FORMATS, source:new BlobSource(source)});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    const videoStart = await track?.getFirstTimestamp();
+    if (!Number.isFinite(videoStart)) throw new Error("원본 영상의 시작 시간을 확인할 수 없습니다.");
+    return {...draft,source:{...draft.source,videoStart}};
+  } finally {
+    input.dispose();
+  }
+}
+
 function fit(ctx, frame, x, y, width, height, mode) {
   const fill = mode === "fill";
   const ratio = (fill ? Math.max : Math.min)(width / frame.width, height / frame.height);
@@ -187,10 +203,12 @@ async function sampleAudioLevels(track, times) {
     let level = 0;
     if (sample) {
       try {
-        const samples = new Float32Array(Math.min(sample.numberOfFrames, 2048));
+        const time = times[levels.length];
+        const frame = Math.max(0, Math.round((time - sample.timestamp) * sample.sampleRate));
+        const samples = new Float32Array(Math.max(0, Math.min(sample.numberOfFrames - frame, 2048)));
         if (samples.length) {
           for (let channel = 0; channel < Math.min(2, sample.numberOfChannels); channel++) {
-            sample.copyTo(samples, {planeIndex:channel, frameCount:samples.length, format:"f32-planar"});
+            sample.copyTo(samples, {planeIndex:channel, frameOffset:frame, frameCount:samples.length, format:"f32-planar"});
             const energy = samples.reduce((sum, value) => sum + value * value, 0);
             level = Math.max(level, Math.sqrt(energy / samples.length));
           }
@@ -333,37 +351,38 @@ async function audioPlan(track, format) {
   throw new Error("이 브라우저에서 원본 오디오 형식을 내보낼 수 없습니다.");
 }
 
-async function copyAudio(track, outTrack, plan, start, end) {
+export async function copyAudio(track, outTrack, plan, start, end) {
   const sink = new EncodedPacketSink(track);
   const first = await sink.getPacket(start) ?? await sink.getFirstPacket();
-  const stop = await sink.getPacket(end);
+  if (!first) return;
   let metadata = {decoderConfig:plan.decoderConfig};
-  for await (const packet of sink.packets(first ?? undefined, stop ?? undefined)) {
-    if (packet.timestamp < start) continue;
+  for await (const packet of sink.packets(first)) {
     if (packet.timestamp >= end) break;
-    await outTrack.add(packet.clone({timestamp: packet.timestamp - start}), metadata);
+    // Encoded packets cannot be split at a sample boundary without re-encoding.
+    if (packet.timestamp < start - 1e-7 || packet.timestamp + packet.duration > end + 1e-7) continue;
+    await outTrack.add(packet.clone({timestamp: Math.max(0, packet.timestamp - start)}), metadata);
     metadata = undefined;
   }
 }
 
-async function encodeAudio(track, outTrack, start, end, strictBounds) {
+export function audioFrameBounds(sample, start, end) {
+  const first = Math.max(0, Math.ceil((start - sample.timestamp) * sample.sampleRate - 1e-6));
+  const last = Math.min(sample.numberOfFrames, Math.floor((end - sample.timestamp) * sample.sampleRate + 1e-6));
+  return first < last ? [first, last] : null;
+}
+
+async function encodeAudio(track, outTrack, start, end) {
   for await (const sample of new AudioSampleSink(track).samples(start, end)) {
     try {
-      if (sample.timestamp >= start && sample.timestamp < end) {
-        const framesToKeep = Math.floor((end - sample.timestamp) * sample.sampleRate + 1e-7);
-        if (strictBounds && framesToKeep < sample.numberOfFrames) {
-          if (framesToKeep < 1) continue;
-          const trimmed = sample.trim(0, framesToKeep);
-          try {
-            trimmed.setTimestamp(trimmed.timestamp - start);
-            await outTrack.add(trimmed);
-          } finally {
-            trimmed.close();
-          }
-        } else {
-          sample.setTimestamp(sample.timestamp - start);
-          await outTrack.add(sample);
-        }
+      const bounds = audioFrameBounds(sample, start, end);
+      if (!bounds) continue;
+      const [first, last] = bounds;
+      const section = first === 0 && last === sample.numberOfFrames ? sample : sample.trim(first, last);
+      try {
+        section.setTimestamp(Math.max(0, section.timestamp - start));
+        await outTrack.add(section);
+      } finally {
+        if (section !== sample) section.close();
       }
     } finally {
       sample.close();
@@ -425,7 +444,7 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
   try {
     const mediaAudio = audioStream && (async () => {
       if (plan.mode === "copy") await copyAudio(audio, audioStream, plan, origin + start, origin + end);
-      else await encodeAudio(audio, audioStream, origin + start, origin + end, strictBounds);
+      else await encodeAudio(audio, audioStream, origin + start, origin + end);
       audioStream.close();
     })();
     const mediaVideo = (async () => {
@@ -570,7 +589,7 @@ export async function prepareLocalShorts(source, {
     }
     const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,
       glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
-    const sourceInfo = {duration:total,fingerprint:await sourceFingerprint(source)};
+    const sourceInfo = {duration:total,videoStart:origin,fingerprint:await sourceFingerprint(source)};
     let windows;
     let selection = "uniform";
     if (hasRange) {

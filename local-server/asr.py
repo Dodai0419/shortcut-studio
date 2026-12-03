@@ -80,7 +80,10 @@ def audio_samples(source, start, length):
 
     command = [
         "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss", str(start), "-i", str(source),
-        "-map", "0:a:0", "-vn", "-t", str(length), "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
+        "-map", "0:a:0", "-vn", "-t", str(length),
+        # Raw PCM has no timestamps. Keep leading silence when audio starts after the seek point.
+        "-af", f"aresample={SAMPLE_RATE}:async=1:first_pts=0",
+        "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
     ]
     raw = subprocess.check_output(command, stderr=subprocess.PIPE, timeout=120)
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
