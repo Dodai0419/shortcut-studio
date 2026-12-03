@@ -1,0 +1,8 @@
+{
+  "name": "framecut-studio",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "sh run.sh --host 0.0.0.0"
+  }
+}

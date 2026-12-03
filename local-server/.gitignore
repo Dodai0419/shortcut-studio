@@ -1,0 +1,6 @@
+.jobs/
+.venv/
+__pycache__/
+*.pyc
+web/downloads/
+.cache/

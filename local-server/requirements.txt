@@ -1,0 +1,6 @@
+faster-whisper==1.2.1
+kiwipiepy==0.25.1
+kiwipiepy_model==0.25.0
+scenedetect-headless==0.7.3
+opencv-python-headless==4.13.0.92
+yt-dlp[default]==2026.11.23

@@ -33,6 +33,14 @@ Big Buck Bunny Trailer © Blender Foundation — CC BY 3.0
 https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_1080p.ogv
 https://creativecommons.org/licenses/by/3.0/
 
+한국어 샘플 원본
+음성은 Zeroth-Korean, Zeroth Project (Lucas Jo, Wonkyum Lee) — CC BY 4.0
+아래 발화의 음량을 맞추고 쉼을 넣어 연결한 후 생성 이미지 영상에 합성했습니다.
+112_003_1040, 112_003_1183, 112_003_1316, 112_003_1904,
+112_003_2156, 112_003_2713, 112_003_2749, 112_003_2940
+https://www.openslr.org/40/
+https://creativecommons.org/licenses/by/4.0/
+
 릴스 포맷 설계 참고
 
 강의·교육, 제품 리뷰, 스포츠, 게임, 브랜드는 제목과 원본을 다른 영역에 놓습니다.

@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#15111d">
+  <meta name="description" content="긴 영상의 주요 구간을 찾아 원하는 포맷과 개수의 세로형 쇼츠를 만드는 편집 스튜디오.">
+  <title>쇼트컷 · 쇼츠 스튜디오</title>
+  <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="wordmark" href="#main" aria-label="쇼트컷 홈">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>쇼트컷</span>
+      </a>
+      <nav class="nav-links" aria-label="주 메뉴">
+        <a class="nav-link current" href="#main" aria-current="location">스튜디오</a>
+        <a class="nav-link" href="#results">생성 결과<span id="results-badge" class="nav-count" hidden></span></a>
+      </nav>
+      <button class="text-button guide-trigger" type="button" id="guide-open">
+        <span class="icon icon-help" aria-hidden="true">?</span> 사용 가이드
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace" id="main">
+    <section class="intro" aria-labelledby="page-title">
+      <div class="intro-copy">
+        <h1 id="page-title">긴 영상, <em>쇼츠</em>로.</h1>
+        <p>YouTube 링크를 붙여 넣고 포맷과 생성 개수를 선택하세요.</p>
+      </div>
+
+    </section>
+
+    <div class="work-grid">
+      <section class="settings" id="settings" aria-labelledby="settings-title">
+        <form id="settings-form" novalidate>
+          <div class="settings-heading">
+            <h2 id="settings-title">쇼츠 만들기</h2>
+            <span class="output-spec" aria-label="출력 형식 9대16 세로 영상, MP4"><span class="icon icon-ratio" aria-hidden="true"></span> 9:16 · MP4</span>
+          </div>
+
+          <fieldset id="job-fields">
+            <span class="visually-hidden" id="source-label">원본 영상 가져오기</span>
+            <div class="source-tabs" id="source-tabs" role="tablist" aria-labelledby="source-label">
+              <button type="button" id="source-tab-youtube" role="tab" data-source="youtube" aria-selected="true" aria-controls="source-panel-youtube">
+                <span class="icon icon-video" aria-hidden="true"></span> YouTube 링크
+              </button>
+              <button type="button" id="source-tab-file" role="tab" data-source="file" aria-selected="false" aria-controls="source-panel-file" tabindex="-1">
+                <span class="icon icon-file" aria-hidden="true"></span> 파일 업로드
+              </button>
+            </div>
+            <div id="source-panel-file" role="tabpanel" aria-labelledby="source-tab-file" hidden>
+              <div class="source-file-tools">
+                <button class="text-button sample-button" type="button" id="sample-pick">샘플 영상 사용</button>
+              </div>
+              <input type="file" class="visually-hidden" id="source-input" aria-label="원본 영상 파일" accept=".mp4,.mov,.m4v,.mkv,.webm,.avi" tabindex="-1">
+              <div id="source-drop" class="source-drop">
+                <button class="upload-button" type="button" id="source-pick" aria-describedby="source-types">
+                  <span class="upload-icon" aria-hidden="true"><i class="icon icon-upload"></i></span>
+                  <strong>영상 파일 선택</strong>
+                  <span id="source-types">끌어 놓기 · MP4, MOV, WebM 등 · 최대 2 GB</span>
+                </button>
+                <div class="picked-file" id="picked-file" hidden>
+                  <span class="picked-icon icon icon-file" aria-hidden="true"></span>
+                  <div class="picked-copy">
+                    <strong id="picked-name"></strong>
+                    <span id="picked-size"></span>
+                  </div>
+                  <button class="icon-button remove-file" type="button" id="source-remove" aria-label="원본 영상 제거">×</button>
+                </div>
+              </div>
+            </div>
+            <div class="youtube-panel" id="source-panel-youtube" role="tabpanel" aria-labelledby="source-tab-youtube">
+              <label for="youtube-url">YouTube 동영상 URL</label>
+              <input type="url" id="youtube-url" placeholder="https://youtu.be/…" inputmode="url" autocomplete="url" spellcheck="false" maxlength="2048" aria-describedby="youtube-help">
+              <p id="youtube-help">편집 권한이 있는 공개 링크를 사용하세요.</p>
+            </div>
+
+            <a class="format-picker" href="#formats">
+              <span class="format-picker-name"><span>쇼츠 포맷</span><strong id="selected-format" aria-live="polite">강의 하이라이트</strong></span>
+              <span class="format-picker-action">포맷 바꾸기</span>
+            </a>
+
+            <div class="clip-settings" role="group" aria-label="생성 개수와 클립 길이">
+              <div class="setting-row count-row">
+                <div>
+                  <label for="clip-count">생성 개수</label>
+                  <span class="input-note row-note">0~20개 · 한 요청에 같은 포맷 적용</span>
+                </div>
+                <div class="stepper">
+                  <button type="button" id="count-down" aria-label="생성 개수 줄이기">−</button>
+                  <input type="number" id="clip-count" min="0" max="20" step="1" value="3" inputmode="numeric">
+                  <button type="button" id="count-up" aria-label="생성 개수 늘리기">+</button>
+                </div>
+              </div>
+
+              <div class="setting-row duration-row">
+                <div class="input-heading">
+                  <span id="duration-label" class="field-label">클립 길이</span>
+                  <span class="input-note" id="duration-limits">5~90초</span>
+                </div>
+                <div class="duration-range" role="group" aria-labelledby="duration-label" aria-describedby="duration-limits">
+                  <label class="duration-value">
+                    <span>최소</span>
+                    <input type="number" id="duration-min" aria-label="최소 길이(초)" aria-errormessage="form-error" min="5" max="90" step="1" value="20" inputmode="numeric" required>
+                    <span aria-hidden="true">초</span>
+                  </label>
+                  <label class="duration-value">
+                    <span>최대</span>
+                    <input type="number" id="duration-max" aria-label="최대 길이(초)" aria-errormessage="form-error" min="5" max="90" step="1" value="35" inputmode="numeric" required>
+                    <span aria-hidden="true">초</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+          </fieldset>
+
+          <p class="form-error" id="form-error" hidden role="alert"></p>
+          <button class="primary-button" type="submit" id="generate"><span class="icon icon-sparkles" aria-hidden="true">✦</span><span id="generate-label">쇼츠 3개 만들기</span></button>
+
+          <div class="progress-block" id="progress-box" hidden aria-live="polite">
+            <div class="progress-label"><strong id="progress-stage">원본 전송 중</strong><span id="progress-percent">0%</span></div>
+            <progress id="progress-bar" max="100" value="0" aria-label="쇼츠 생성 진행률"></progress>
+            <a id="view-results" href="#results" hidden>완성 결과 보기</a>
+          </div>
+
+          <fieldset id="source-options" aria-label="원본과 제목 추가 설정">
+            <div class="headline-field youtube-panel">
+              <label for="video-headline">영상 상단 제목 <span class="input-note">선택</span></label>
+              <input type="text" id="video-headline" maxlength="110" placeholder="신상 코트 3가지 비교" autocomplete="off">
+            </div>
+          </fieldset>
+
+          <fieldset id="caption-options" class="caption-settings" aria-label="자막 설정">
+            <div class="setting-row caption-row">
+              <div>
+                <label for="captions">자동 자막</label>
+                <span class="input-note row-note">영상 속 음성을 자막으로</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="captions" checked>
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+
+            <details id="caption-details" class="caption-details">
+              <summary>자막 스타일 편집<span class="icon icon-chevron" aria-hidden="true"></span></summary>
+              <div class="caption-fields">
+                <div class="input-heading">
+                  <span id="caption-color-label" class="field-label">강조색</span>
+                  <button id="caption-reset" class="text-button reset-button" type="button">자동 스타일 맞추기</button>
+                </div>
+                <div class="swatches" id="caption-swatches" role="group" aria-labelledby="caption-color-label"></div>
+                <div class="caption-selects">
+                  <label>배치<select id="caption-position"><option value="auto">포맷 기본</option><option value="lower">아래</option><option value="center">가운데</option><option value="upper">위</option></select></label>
+                  <label>글꼴<select id="caption-font"><option value="sans">고딕</option><option value="serif">명조</option><option value="mono">고정폭</option></select></label>
+                  <label>크기<select id="caption-size"><option value="small">작게</option><option value="medium">보통</option><option value="large">크게</option></select></label>
+                  <label>자막 테두리<select id="caption-style"><option value="outline">그림자·외곽선</option><option value="boxed">어두운 배경</option></select></label>
+                  <label>음성 언어<select id="audio-language"><option value="auto">자동 감지</option><option value="ko">한국어</option><option value="en">영어</option><option value="ja">일본어</option><option value="zh">중국어</option></select></label>
+                  <label>음성 인식<select id="asr-profile"><option value="standard">표준</option><option value="quality">고정밀</option></select></label>
+                </div>
+                <button class="text-button select-korean-model" id="select-korean-model" type="button" hidden>한국어 전용 고정밀 선택</button>
+                <label class="caption-glossary">확인할 이름과 용어 <span class="input-note">선택</span><input type="text" id="caption-glossary" maxlength="700" placeholder="쉼표로 구분해 입력" autocomplete="off"></label>
+                <label class="check-label"><input type="checkbox" id="caption-highlight" checked> 자막 강조</label>
+                <p class="input-note" id="caption-fit-status" role="status"></p>
+              </div>
+            </details>
+          </fieldset>
+        </form>
+      </section>
+
+      <section class="gallery" id="formats" aria-labelledby="formats-title">
+        <div class="section-heading">
+          <h2 id="formats-title">포맷 고르기</h2>
+          <span class="section-note">카드를 누르면 포맷이 적용돼요</span>
+          <a class="text-button settings-return" href="#settings">생성 설정으로</a>
+        </div>
+        <div class="filters" id="format-filters" aria-label="포맷 분류">
+          <button class="filter is-active" type="button" data-filter="all" aria-pressed="true">전체</button>
+          <button class="filter" type="button" data-filter="education" aria-pressed="false">강의·교육</button>
+          <button class="filter" type="button" data-filter="product" aria-pressed="false">리뷰·브랜드</button>
+          <button class="filter" type="button" data-filter="action" aria-pressed="false">스포츠·게임</button>
+          <button class="filter" type="button" data-filter="talk" aria-pressed="false">크리에이터·인터뷰</button>
+        </div>
+        <div class="format-grid" id="format-list" role="radiogroup" aria-label="쇼츠 포맷"></div>
+      </section>
+
+      <section class="results" id="results" aria-labelledby="results-title">
+        <div class="section-heading results-heading">
+          <div><h2 id="results-title">생성 결과 <span id="results-count"></span></h2><p id="results-description">완성된 쇼츠를 미리 보고 MP4로 내려받을 수 있어요.</p></div>
+          <a id="download-all" class="secondary-button" hidden><span class="icon icon-download" aria-hidden="true"></span> 전체 다운로드</a>
+        </div>
+        <div class="result-notice" id="result-notice" hidden></div>
+        <section class="review-panel" id="caption-review" aria-labelledby="review-title" hidden>
+          <div class="section-heading review-heading">
+            <h3 id="review-title" tabindex="-1">자막 검수</h3>
+            <label>쇼츠 선택<select id="review-clip"></select></label>
+          </div>
+          <div class="review-media">
+            <video id="review-video" aria-label="검수할 원본 영상" preload="metadata" controls playsinline></video>
+            <div class="review-playback">
+              <label for="review-seek">선택 구간 재생 위치 <output id="review-time" for="review-seek"></output></label>
+              <label>재생 속도 <select id="review-rate"><option value="0.75">0.75배</option><option value="1" selected>1배</option></select></label>
+            </div>
+            <canvas id="review-waveform" width="640" height="45" aria-hidden="true" hidden></canvas>
+            <input type="range" id="review-seek" min="0" max="0" step="0.01" value="0">
+            <p id="review-preview" aria-hidden="true"></p>
+          </div>
+          <div class="review-tools">
+            <label class="review-headline">쇼츠 제목<input id="review-headline" type="text" maxlength="110"></label>
+            <div class="review-buttons">
+              <label class="secondary-button" for="review-import">SRT 불러오기</label>
+              <input class="visually-hidden" id="review-import" type="file" accept=".srt,application/x-subrip,text/plain" aria-label="SRT 불러오기">
+              <button class="secondary-button" id="review-export" type="button">SRT 내려받기</button>
+            </div>
+          </div>
+          <div class="review-cues" id="review-cues" aria-label="검수할 자막 구간"></div>
+          <button class="text-button" id="review-add" type="button">자막 구간 추가</button>
+          <label class="check-label review-approval"><input id="review-approved" type="checkbox"> <span id="review-approval-label">이 쇼츠의 자막을 확인했어요</span></label>
+          <p class="input-note" id="review-status" role="status"></p>
+          <p class="form-error" id="review-error" role="alert" hidden></p>
+          <button class="primary-button" id="review-render" type="button">검수한 자막으로 쇼츠 만들기</button>
+        </section>
+        <div class="result-empty" id="result-empty">
+          <span class="empty-icon icon icon-ratio" aria-hidden="true"></span>
+          <p id="result-empty-text">아직 생성된 쇼츠가 없어요.</p>
+        </div>
+        <div class="result-grid" id="result-list"></div>
+      </section>
+    </div>
+  </main>
+
+
+  <dialog id="guide" class="guide-dialog" aria-labelledby="guide-title">
+    <div class="dialog-heading">
+      <h2 id="guide-title">쇼트컷 사용 가이드</h2>
+      <form method="dialog"><button class="icon-button" type="submit" aria-label="가이드 닫기">×</button></form>
+    </div>
+    <ol class="guide-steps">
+      <li><strong>원본 추가</strong><span>YouTube 링크를 붙여 넣거나 영상 파일을 올리세요.</span></li>
+      <li><strong>포맷과 생성 설정</strong><span>포맷 카드에서 화면 구성을 고르고 생성 개수, 목표 길이, 자막 옵션을 정하세요.</span></li>
+      <li><strong>자막 검수와 다운로드</strong><span>원음을 들어 자막을 확인한 뒤 완성된 쇼츠를 MP4나 ZIP으로 내려받으세요.</span></li>
+    </ol>
+  </dialog>
+</body>
+</html>
