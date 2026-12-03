@@ -77,6 +77,8 @@ const stages = {
   analyzing: "원본 영상 확인 중",
   transcribe: "음성 인식 중",
   transcribing: "음성 인식 중",
+  "transcribing-fallback": "빠른 모델로 바꿔 음성 인식 중",
+  orthography: "한국어 맞춤법과 용어 확인 중",
   select: "쇼츠 구간 선택 중",
   render: "세로 영상 및 자막 편집 중",
   rendering: "세로 영상 및 자막 편집 중",
@@ -96,7 +98,7 @@ const view = Object.fromEntries([
   "duration-min", "duration-max",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-profile", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "audio-language", "caption-profile", "caption-glossary", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
@@ -653,10 +655,14 @@ function clearResults() {
 }
 
 function editingSettings() {
+  const autoCaptions = view.captions.checked;
+  const glossary = autoCaptions ? [...new Set(view["caption-glossary"].value.split(/[,，\n]+/u)
+    .map(term => term.normalize("NFC").trim()).filter(Boolean))] : [];
   return {
     headline: view["video-headline"].value.trim(),
     showHeadline: view["show-headline"].checked,
-    autoCaptions: view.captions.checked,
+    autoCaptions,
+    glossary,
     language: view["audio-language"].value || "auto",
     profile: view["caption-profile"].value,
     captionStyle: {
@@ -670,8 +676,8 @@ function editingSettings() {
   };
 }
 
-async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) {
-  const { headline, showHeadline, autoCaptions, profile, captionStyle } = editingSettings();
+async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }, settings) {
+  const { headline, showHeadline, autoCaptions, glossary, profile, captionStyle } = settings;
   const position = { auto: "포맷 기본", lower: "아래", center: "가운데", upper: "위" };
   const font = { sans: "고딕", serif: "명조", mono: "고정폭" };
   const size = { small: "작게", medium: "보통", large: "크게" };
@@ -697,6 +703,7 @@ async function copyChatRequest(youtubeUrl, count, { minDuration, maxDuration }) 
     "이 요청에서 만드는 모든 쇼츠에 동일한 포맷과 자막 스타일을 적용해 주세요.",
     headlineSettings,
     captionSettings,
+    ...(glossary.length ? [`아래 용어는 원음을 확인할 때 참고할 후보입니다. 확실하지 않은 교정은 제안으로만 보여 주세요. ${JSON.stringify(glossary)}`] : []),
     ...(autoCaptions ? ["자막 초안과 타임코드를 먼저 이 대화에 보여 주세요. 제가 검토한 뒤 확정한 자막으로 세로 9:16 MP4를 렌더링해 주세요."] : ["이 대화에서 내려받을 수 있는 세로 9:16 MP4를 제공해 주세요."]),
     "편집을 실행할 수 없다면 쇼트컷에서 사용할 vidIQ 원본 다운로드 주소를 알려 주세요.",
   ].join("\n");
@@ -820,7 +827,9 @@ async function openCaptionDraft(source, renderer, draft, options) {
   }, async snapshot => {
     const fingerprint = await renderer.fingerprintBrowserSource(source);
     await saveCaptionDraft(fingerprint, snapshot, options);
-  });
+  }, options.profile, typeof renderer.recheckBrowserCaption === "function"
+    ? (clip, cue, controls) => renderer.recheckBrowserCaption(source, draft, clip, cue, controls)
+    : undefined);
   pendingReview = {source, settingsKey: JSON.stringify(options), editor};
   view["progress-box"].hidden = true;
   if (!view["result-list"].childElementCount) {
@@ -836,6 +845,7 @@ function restoreDraftSettings(options, preset) {
   const values = {
     "clip-count": options.count, "duration-min": options.minDuration, "duration-max": options.maxDuration,
     "video-headline": options.headline, "audio-language": options.language, "caption-profile": options.profile,
+    "caption-glossary": Array.isArray(options.glossary) ? options.glossary.join(", ") : "",
     "caption-position": style.position, "caption-font": style.font, "caption-size": style.size, "caption-style": style.style,
   };
   for (const [key, value] of Object.entries(values)) view[key].value = value ?? "";
@@ -890,6 +900,14 @@ async function submitJob(event) {
 
   const durationRange = readDurationRange();
   if (!durationRange) return;
+  const edits = editingSettings();
+  if (edits.glossary.length > 20) {
+    view["caption-details"].open = true;
+    view["caption-glossary"].setAttribute("aria-invalid", "true");
+    setError("용어 힌트는 20개까지 입력할 수 있어요.");
+    view["caption-glossary"].focus();
+    return;
+  }
   if (state.sourceMode === "youtube") {
     const input = view["youtube-url"];
     const youtubeUrl = canonicalYoutubeUrl(input.value);
@@ -901,7 +919,7 @@ async function submitJob(event) {
       return;
     }
     view["progress-box"].hidden = true;
-    await copyChatRequest(youtubeUrl, count, durationRange);
+    await copyChatRequest(youtubeUrl, count, durationRange, edits);
     return;
   }
 
@@ -917,7 +935,7 @@ async function submitJob(event) {
     count,
     ...durationRange,
     resolution: 720,
-    ...editingSettings(),
+    ...edits,
   };
   const settingsKey = JSON.stringify(options);
   if (options.autoCaptions && pendingReview?.source === source && pendingReview.settingsKey === settingsKey) {
@@ -985,6 +1003,11 @@ view["settings-form"].addEventListener("input", () => { view["chat-request"].hid
 view.captions.addEventListener("change", updateCount);
 view["show-headline"].addEventListener("change", updateFormats);
 view["video-headline"].addEventListener("input", updateFormats);
+view["caption-glossary"].addEventListener("input", () => {
+  if (!view["caption-glossary"].hasAttribute("aria-invalid")) return;
+  view["caption-glossary"].removeAttribute("aria-invalid");
+  setError("");
+});
 view["guide-open"].addEventListener("click", () => view.guide.showModal());
 view.guide.addEventListener("click", (event) => {
   if (event.target !== view.guide) return;

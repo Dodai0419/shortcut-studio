@@ -494,7 +494,7 @@ async function loadCaptionFont(cues, captionStyle) {
 export async function prepareLocalShorts(source, {
   count, preset = "lecture", duration = 35, resolution = 720, captions = [],
   captionStyle = {}, headline = "", showHeadline, autoCaptions = false, language = "auto",
-  profile = "fast", minDuration, maxDuration, onProgress = () => {},
+  profile = "quality", glossary = [], minDuration, maxDuration, onProgress = () => {},
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -521,7 +521,8 @@ export async function prepareLocalShorts(source, {
     const total = await track.computeDuration() - origin;
     if (!Number.isFinite(total) || total <= 0) throw new Error("영상 길이를 확인할 수 없습니다.");
     const warnings = [];
-    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions};
+    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,
+      glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
     const sourceInfo = {duration:total,fingerprint:await sourceFingerprint(source)};
     let windows;
     let selection = "uniform";
@@ -563,6 +564,7 @@ export async function prepareLocalShorts(source, {
           onWarning: warning => {
             actualProfile = warning.profile || actualProfile;
             if (warning.message && !warnings.includes(warning.message)) warnings.push(warning.message);
+            if (warning.code === "asr-profile-downgrade") onProgress("transcribing-fallback",progressBar);
           },
           onProgress: ({stage, progress}) => {
             const percent = progress ?? 0;
@@ -588,7 +590,20 @@ export async function prepareLocalShorts(source, {
         warnings.push("일부 구간에서 인식할 수 있는 음성을 찾지 못했습니다.");
       }
     }
-    await loadCaptionFont([...recognized.flat(),...captions],captionStyle);
+    const detected = recognized.flat();
+    let orthography = null;
+    let lint = null;
+    if (autoCaptions && detected.some(cue => /[가-힣]/u.test(cue.text))) {
+      onProgress("orthography",98);
+      try {
+        orthography = await import("./caption-orthography.mjs");
+        lint = await orthography.prepareOrthography();
+        if (!lint) warnings.push("맞춤법 검사 모델을 불러오지 못해 제한된 띄어쓰기 규칙과 용어 확인만 적용했어요.");
+      } catch {
+        warnings.push("맞춤법 검사기를 불러오지 못했어요. 원문 초안을 직접 확인할 수 있어요.");
+      }
+    }
+    await loadCaptionFont([...detected,...captions],captionStyle);
     const metrics = captionMeasurer(width,captionStyle);
     const clips = windows.map(([start,end],index) => {
       const number = String(index + 1).padStart(2, "0");
@@ -597,7 +612,14 @@ export async function prepareLocalShorts(source, {
           words:cue.words?.filter(word => word.start >= start && word.end <= end)
             .map(word => ({...word,start:word.start - start,end:word.end - start}))}));
       const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(segments,format.name) : "");
-      const cues = autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
+      let cues = autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
+      if (orthography) cues = cues.map(cue => orthography.reviewKoreanCue(cue,glossary,{
+        lint,
+        canApply(text) {
+          try { approveCaptionCues([{...cue,text}],end - start,metrics); return true; }
+          catch { return false; }
+        },
+      }));
       const audioStatus = cues.length ? "captioned" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
       return {id:`clip-${number}`,start,end,title,cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
     });
@@ -606,6 +628,36 @@ export async function prepareLocalShorts(source, {
     onProgress("review", 100);
     return {schemaVersion:1,clips,warnings,captions:clips.some(clip => clip.cues.length),selection,source:sourceInfo,settings,
       captionProfile:recognitionFailed ? "unavailable" : actualProfile};
+  } finally {
+    input.dispose();
+  }
+}
+
+export async function recheckLocalCaption(source,draft,clip,cue,{onProgress,signal} = {}) {
+  signal?.throwIfAborted();
+  if (!(source instanceof Blob) || draft?.source?.fingerprint !== await sourceFingerprint(source)) {
+    throw new Error("검수한 원본과 같은 파일을 선택해 주세요.");
+  }
+  const current = draft.clips?.find(item => item.id === clip?.id);
+  const cueLength = Math.round((cue?.end - cue?.start) * 1_000_000) / 1_000_000;
+  if (!current || !Number.isFinite(cue?.start) || !Number.isFinite(cue?.end) || cue.start < 0 ||
+      cue.end > current.end - current.start + .000001 || cueLength < .5 || cueLength > 12) {
+    throw new Error("0.5초에서 12초 사이의 자막 구간을 선택해 주세요.");
+  }
+  const {audioTermProposal,termsForAudioCue} = await import("./caption-orthography.mjs");
+  const glossary = termsForAudioCue(cue.text,draft.settings?.glossary);
+  if (!glossary.length) return null;
+  const input = new Input({formats:ALL_FORMATS,source:new BlobSource(source)});
+  try {
+    const track = await input.getPrimaryVideoTrack();
+    const audio = await input.getPrimaryAudioTrack();
+    if (!track || !audio || !await audio.canDecode()) throw new Error("이 클립에서 음성을 읽을 수 없습니다.");
+    const origin = await track.getFirstTimestamp();
+    const from = origin + current.start + cue.start, to = origin + current.start + cue.end;
+    const pcm = await speechAudio(audio,from,to);
+    const {recheckCaptionAudio} = await import("./caption-transcribe.mjs");
+    const decoded = await recheckCaptionAudio(pcm.subarray(0,12 * SPEECH_SAMPLE_RATE),{glossary,language:"ko",signal,onProgress});
+    return audioTermProposal(cue,glossary,decoded);
   } finally {
     input.dispose();
   }

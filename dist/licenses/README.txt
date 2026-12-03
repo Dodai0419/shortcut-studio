@@ -18,6 +18,11 @@ ONNX Runtime Web — MIT License
 https://github.com/microsoft/onnxruntime
 모델 파일을 브라우저에서 내려받아 처리합니다. 영상과 음성은 모델 제공자에게 전송되지 않습니다.
 
+브라우저 한국어 맞춤법 검사
+GeulLint — MIT License
+https://github.com/binibinibin123/geullint/tree/22f4d51a8bc9ec769eb23380cb832ed65928df81
+공식 GitHub Pages 배포의 WebAssembly 검사기와 라이선스를 포함합니다. 자막 문구는 브라우저에서 검사합니다.
+
 글꼴
 Pretendard Variable 1.3.9 — SIL Open Font License 1.1
 https://github.com/orioncactus/pretendard

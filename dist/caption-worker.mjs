@@ -5,6 +5,8 @@ const PROFILES = {
   quality: {id: "Xenova/whisper-base", revision: "64da57285918e20ea79ea5c88eed7197933abaa8", bytes: 79_800_000},
   fast: {id: "Xenova/whisper-tiny", revision: "5332fcc35e32a33b86612b9a57a89be7906102b1", bytes: 43_700_000},
 };
+const GPU_DTYPE = {encoder_model: "fp32", decoder_model_merged: "q4"};
+const GPU_BYTES = 209_500_000;
 const SAMPLE_RATE = 16_000;
 const VAD_STEP = 512;
 const VAD_CONTEXT = 64;
@@ -13,6 +15,7 @@ const VAD_MIN_CONFIDENT = .256 * SAMPLE_RATE;
 
 let vadPromise;
 let speechModelPromise;
+let speechBackend = "wasm";
 
 function progress(stage, fields = {}) {
   self.postMessage({type: "progress", stage, ...fields});
@@ -93,30 +96,58 @@ function speechBlocks(spans, length) {
   return blocks;
 }
 
-function loadSpeechModel(profile) {
+async function selectBackend(profile, preference) {
+  if (profile === "fast" || preference === "wasm") return "wasm";
+  const gpu = self.navigator?.gpu;
+  if (!gpu) return "wasm";
+  let adapter;
+  try {
+    adapter = await gpu.requestAdapter({powerPreference: "high-performance"});
+  } catch {
+    return "wasm";
+  }
+  if (!adapter) return "wasm";
+  const info = adapter.info;
+  const software = adapter.isFallbackAdapter || info?.isFallbackAdapter ||
+    /swiftshader|llvmpipe|software/i.test([info?.architecture, info?.device, info?.description].join(" "));
+  if (preference === "auto" && (software || adapter.limits.maxStorageBufferBindingSize < 64 * 1024 * 1024)) return "wasm";
+  return "webgpu";
+}
+
+function loadSpeechModel(profile, backendPreference) {
   speechModelPromise ??= (async () => {
     const {id, revision, bytes} = PROFILES[profile];
-    const files = new Map();
     progress("loading-model", {progress: 0});
+    speechBackend = await selectBackend(profile, backendPreference);
+    if (profile === "quality" && backendPreference === "webgpu" && speechBackend !== "webgpu") {
+      const error = new Error("A WebGPU adapter is not available.");
+      error.code = "webgpu-unavailable";
+      throw error;
+    }
+    const files = new Map();
+    progress("loading-model", {progress: 0, backend: speechBackend});
     const {env, pipeline, Tensor} = await import(`${TRANSFORMERS}transformers.min.js`);
     env.allowLocalModels = false;
     env.useBrowserCache = typeof caches !== "undefined";
     env.backends.onnx.wasm.numThreads = 1;
     env.backends.onnx.wasm.wasmPaths = TRANSFORMERS;
+    const total = speechBackend === "webgpu" ? GPU_BYTES : bytes;
     const model = await pipeline("automatic-speech-recognition", id, {
       revision,
-      device: "wasm",
-      dtype: "q8",
+      device: speechBackend,
+      dtype: speechBackend === "webgpu" ? GPU_DTYPE : "q8",
       progress_callback(event) {
         if (event.status !== "progress" || !Number.isFinite(event.loaded)) return;
         files.set(event.file, event.loaded);
         const loaded = [...files.values()].reduce((total, value) => total + value, 0);
-        progress("loading-model", {file: event.file, progress: Math.min(97, Math.floor(loaded / bytes * 97))});
+        progress("loading-model", {
+          file: event.file, backend: speechBackend, progress: Math.min(97, Math.floor(loaded / total * 97)),
+        });
       },
     });
     const outputNames = model.model.sessions.decoder_model_merged.outputNames;
     const wordTiming = profile === "quality" && outputNames.some(name => name.startsWith("cross_attentions."));
-    progress("loading-model", {progress: 100, wordTiming});
+    progress("loading-model", {progress: 100, wordTiming, backend: speechBackend});
     return {model, Tensor, wordTiming};
   })();
   return speechModelPromise;
@@ -205,9 +236,9 @@ function wordCues(chunks, offset, duration, spans) {
   return cues;
 }
 
-async function recognize(pcm, spans, profile, language) {
+async function recognize(pcm, spans, profile, language, backend) {
   const blocks = speechBlocks(spans, pcm.length);
-  const {model, Tensor, wordTiming} = await loadSpeechModel(profile);
+  const {model, Tensor, wordTiming} = await loadSpeechModel(profile, backend);
   progress("transcribing", {progress: 0});
   let selected = language;
   if (!selected || selected === "auto") {
@@ -246,20 +277,64 @@ async function recognize(pcm, spans, profile, language) {
   return cues.sort((left, right) => left.start - right.start);
 }
 
+async function recheck(pcm, glossary, language, backend) {
+  const {model, Tensor} = await loadSpeechModel("quality", backend);
+  progress("transcribing", {progress: 0});
+  const config = model.model.configs.generation_config;
+  const selected = language === "auto" ? await detectLanguage(model, Tensor, pcm) : language;
+  const languageId = config.lang_to_id[`<|${selected}|>`];
+  if (!Number.isInteger(languageId)) throw new Error("지원하는 음성 언어를 선택해 주세요.");
+  const tokenizer = model.tokenizer;
+  const special = new Set(tokenizer.all_special_ids);
+  const tokenize = value => tokenizer.encode(value, {add_special_tokens: false});
+  const terms = tokenize(" " + glossary.join(", ")).filter(id => !special.has(id)).slice(0, 80);
+  const prefix = [
+    ...tokenize("<|startofprev|>"), ...terms, config.decoder_start_token_id,
+    languageId, config.task_to_id.transcribe, config.no_timestamps_token_id,
+  ];
+  const {input_features: features} = await model.processor(pcm);
+  let output;
+  let tokens = 0;
+  try {
+    output = await model.model.generate({
+      inputs: features, decoder_input_ids: prefix, language: selected, task: "transcribe",
+      return_timestamps: false, no_repeat_ngram_size: 4, max_new_tokens: Math.ceil(pcm.length / SAMPLE_RATE * 10 + 16),
+      streamer: {
+        put() { if (++tokens % 16 === 0) progress("transcribing", {progress: 0}); },
+        end() {},
+      },
+    });
+    const text = tokenizer.decode(output.tolist()[0].slice(prefix.length), {skip_special_tokens: true});
+    progress("transcribing", {progress: 100});
+    return normalizeText(text);
+  } finally {
+    features.dispose();
+    output?.dispose();
+  }
+}
+
 self.addEventListener("message", async ({data}) => {
-  const {type, pcm, language, profile} = data;
+  const {type, pcm, language, profile, backend, glossary} = data;
   if (type !== "transcribe") return;
   let code = "vad-unavailable";
   try {
     if (pcm.length < SAMPLE_RATE / 6 || !pcm.some(value => Math.abs(value) > .00005)) {
-      self.postMessage({type: "result", cues: []});
+      self.postMessage(glossary ? {type: "result", candidate: ""} : {type: "result", cues: []});
       return;
     }
     const spans = await detectSpeech(pcm);
     code = "asr-unavailable";
-    const cues = spans.length ? await recognize(pcm, spans, profile, language) : [];
+    if (glossary) {
+      const candidate = spans.length ? await recheck(pcm, glossary, language, backend) : "";
+      self.postMessage({type: "result", candidate});
+      return;
+    }
+    const cues = spans.length ? await recognize(pcm, spans, profile, language, backend) : [];
     self.postMessage({type: "result", cues});
   } catch (error) {
+    if (code === "asr-unavailable" && (error?.code === "webgpu-unavailable" || speechBackend === "webgpu")) {
+      code = "webgpu-unavailable";
+    }
     self.postMessage({type: "failed", code, detail: String(error?.message || error)});
   }
 });

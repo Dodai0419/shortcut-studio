@@ -3,6 +3,8 @@ import { approveCaptionCues, captionMeasurer } from "./caption-layout.mjs";
 const TIME_EPSILON = 0.000001;
 const FRAME_SECONDS = 1 / 30;
 const MAX_CUES = 700;
+const MIN_RECHECK_SECONDS = .5;
+const MAX_RECHECK_SECONDS = 12;
 
 function roundedSeconds(value) {
   return Number.isFinite(value) ? Math.round(value * 1000000) / 1000000 : "";
@@ -138,7 +140,7 @@ function updateManualCue(cue, key, value) {
   cue.timing = "manual";
 }
 
-export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
+export function createCaptionReview(dialog, file, draft, onFinalize, onSave, requestedProfile, onRecheck) {
   const eventScope = new AbortController();
   const on = (node, name, callback) => node.addEventListener(name, callback, {signal: eventScope.signal});
   const ui = Object.fromEntries([...dialog.querySelectorAll("[data-review]")].map(node => [node.dataset.review, node]));
@@ -150,8 +152,11 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
   let finalizing = false;
   let importing = false;
   let saving = false;
+  let rechecking = null;
   let revision = 0;
   let rows = [];
+  const recheckMessages = new WeakMap();
+  const canRecheck = typeof onRecheck === "function" && Array.isArray(draft.settings?.glossary) && draft.settings.glossary.length > 0;
   const current = () => draft.clips[index];
 
   function notifyError(message) {
@@ -230,12 +235,13 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     const clip = current();
     const issues = cueIssues(clip, metrics);
     if (issues.size) markChanged(clip);
-    for (const {cue, row, error, text} of rows) {
+    for (const {cue, row, error, text, updateRecheck} of rows) {
       const problem = issues.get(cue.id) || "";
       row.classList.toggle("has-error", Boolean(problem));
       error.textContent = problem;
       error.hidden = !problem;
       text.setAttribute("aria-invalid", String(Boolean(problem)));
+      updateRecheck();
     }
     ui.approve.checked = Boolean(clip.reviewed);
     ui.approve.disabled = Boolean(issues.size) || finalizing || importing;
@@ -243,8 +249,8 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     ui["save-srt"].disabled = !clip.cues.length || Boolean(issues.size);
     const reviewed = draft.clips.filter(item => item.reviewed && !cueIssues(item, metrics).size).length;
     ui.status.textContent = `${draft.clips.length}개 중 ${reviewed}개 검토 완료`;
-    ui.finalize.disabled = reviewed !== draft.clips.length || finalizing || importing || saving;
-    ui["save-draft"].disabled = finalizing || importing || saving;
+    ui.finalize.disabled = reviewed !== draft.clips.length || finalizing || importing || saving || Boolean(rechecking);
+    ui["save-draft"].disabled = finalizing || importing || saving || Boolean(rechecking);
     showCaption(Math.max(0, ui.video.currentTime - clip.start));
   }
 
@@ -264,6 +270,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     if (previous !== cue[key]) {
       markChanged(current());
       noteChange();
+      if (rechecking?.cue !== cue) recheckMessages.delete(cue);
     }
     notifyError("");
     approvalState();
@@ -295,7 +302,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     const estimate = cue.start + (cue.end - cue.start) * left.length / (left.length + right.length);
     const boundary = hasBoundary ? timedStart : Math.max(cue.start + FRAME_SECONDS, Math.min(cue.end - FRAME_SECONDS, estimate));
     const second = {...cue, id: crypto.randomUUID(), start: boundary, text: right,
-      timing: hasBoundary ? "manual" : "estimated", words: []};
+      timing: hasBoundary ? "manual" : "estimated", words: [], corrections: []};
     cue.end = boundary;
     cue.text = left;
     cue.words = [];
@@ -306,6 +313,155 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     notifyError("");
     renderRows();
     rows[rowIndex + 1].text.focus();
+  }
+
+  function correctionPanel(cue, text, updateOriginal) {
+    const suggestions = (Array.isArray(cue.corrections) ? cue.corrections : []).filter(proposal =>
+      typeof proposal?.expectedText === "string" && typeof proposal.text === "string" &&
+      proposal.text.trim() && proposal.text !== proposal.expectedText);
+    if (!suggestions.length) return null;
+
+    const panel = makeElement("details", "review-corrections");
+    const summary = makeElement("summary", "", `맞춤법 제안 ${suggestions.length}개`);
+    panel.append(summary);
+    const refreshers = [];
+    function refresh() {
+      for (const update of refreshers) update();
+    }
+    for (const proposal of suggestions) {
+      const item = makeElement("div", "review-correction");
+      const comparison = makeElement("dl", "review-correction-compare");
+      const raw = cue.originalText || proposal.expectedText;
+      for (const [label, value] of [["인식 원문", raw], ["제안 문구", proposal.text]]) {
+        const entry = makeElement("div");
+        entry.append(makeElement("dt", "", label), makeElement("dd", "", value));
+        comparison.append(entry);
+      }
+      item.append(comparison);
+      if (raw !== proposal.expectedText) {
+        const basis = makeElement("p", "input-note review-correction-basis", `비교 기준  ${proposal.expectedText}`);
+        item.append(basis);
+      }
+      if (typeof proposal.reason === "string" && proposal.reason.trim()) {
+        item.append(makeElement("p", "input-note review-correction-reason", proposal.reason));
+      }
+
+      const actions = makeElement("div", "review-correction-actions");
+      const listen = makeElement("button", "text-button", "원음 듣기");
+      const apply = makeElement("button", "secondary-button correction-apply", "제안 적용");
+      const keep = makeElement("button", "secondary-button", "현재 문구 유지");
+      listen.type = apply.type = keep.type = "button";
+      actions.append(listen, apply, keep);
+      const status = makeElement("p", "input-note review-correction-status");
+      status.setAttribute("role", "status");
+      item.append(actions, status);
+      panel.append(item);
+
+      refreshers.push(() => {
+        const pending = proposal.status === "pending";
+        const changed = cue.text !== proposal.expectedText;
+        apply.disabled = !pending || changed;
+        keep.disabled = !pending;
+        let label = "";
+        if (proposal.status === "applied") {
+          label = cue.text === proposal.text ? "제안을 적용했어요." : "제안을 적용한 뒤 문구가 수정됐어요.";
+        } else if (proposal.status === "dismissed") {
+          label = "기존 문구를 유지했어요.";
+        } else if (pending && changed) {
+          label = "초안 문구가 수정되어 이 제안을 바로 적용할 수 없어요.";
+        }
+        status.textContent = label;
+        status.hidden = !label;
+      });
+      on(listen, "click", () => {
+        const evidence = {start: proposal.start, end: proposal.end};
+        const sourceCue = current().originalCues?.find(item => item.id === cue.id) || cue;
+        replay(validCueTime(evidence, clipDuration(current())) ? evidence : sourceCue);
+      });
+      on(apply, "click", () => {
+        if (proposal.status !== "pending" || cue.text !== proposal.expectedText) return;
+        proposal.status = "applied";
+        editCue(cue, "text", proposal.text);
+        text.value = cue.text;
+        updateOriginal();
+        refresh();
+        text.focus();
+      });
+      on(keep, "click", () => {
+        if (proposal.status !== "pending") return;
+        proposal.status = "dismissed";
+        markChanged(current());
+        noteChange();
+        approvalState();
+        refresh();
+        summary.focus();
+      });
+    }
+    refresh();
+    return {panel, refresh};
+  }
+
+  function recheckEligibility(cue, clip) {
+    if (!validCueTime(cue, clipDuration(clip)) || !cue.text.trim()) return "자막 문구와 시간을 먼저 확인해 주세요.";
+    const duration = cue.end - cue.start;
+    if (duration > MAX_RECHECK_SECONDS + TIME_EPSILON) return "12초가 넘는 자막은 나눈 뒤 다시 들을 수 있어요.";
+    if (duration < MIN_RECHECK_SECONDS - TIME_EPSILON) return "0.5초 이상 구간만 다시 들을 수 있어요.";
+    return "";
+  }
+
+  async function recheckCue(cue) {
+    const clip = current();
+    if (!canRecheck || rechecking || finalizing || importing || saving || recheckEligibility(cue, clip)) return;
+    const snapshot = structuredClone(cue);
+    const controller = new AbortController();
+    rechecking = {cue, controller};
+    recheckMessages.set(cue, "원음을 다시 듣고 있어요.");
+    approvalState();
+    setProgress("AI가 원음을 다시 듣는 중", 0);
+    try {
+      const proposal = await onRecheck(clip, snapshot, {
+        signal: controller.signal,
+        onProgress({stage, progress} = {}) {
+          if (controller.signal.aborted) return;
+          setProgress(stage === "loading-model" ? "음성 인식 모델 준비 중" : "AI가 원음을 다시 듣는 중",
+            Number.isFinite(progress) ? Math.min(99, Math.max(0, progress)) : 0);
+        },
+      });
+      if (controller.signal.aborted || !clip.cues.includes(cue)) return;
+      if (cue.text !== snapshot.text || cue.start !== snapshot.start || cue.end !== snapshot.end) {
+        recheckMessages.set(cue, "다시 듣는 동안 자막이 수정되어 제안을 추가하지 않았어요.");
+        return;
+      }
+      if (!proposal || proposal.expectedText !== snapshot.text || typeof proposal.text !== "string" ||
+          !proposal.text.trim() || proposal.text === snapshot.text) {
+        recheckMessages.set(cue, "다시 들어도 새로 확인된 용어 제안이 없어요.");
+        return;
+      }
+
+      const next = {...proposal, status: "pending"};
+      const proposals = Array.isArray(cue.corrections) ? cue.corrections : [];
+      const matching = item => item.expectedText === next.expectedText && item.text === next.text;
+      if (proposals.some(item => matching(item) && item.status !== "pending" && item.id === next.id)) {
+        recheckMessages.set(cue, "이미 검토한 제안과 같아요.");
+        return;
+      }
+      cue.corrections = proposals.filter(item => !(matching(item) && item.status === "pending"));
+      cue.corrections.push(next);
+      noteChange();
+      recheckMessages.set(cue, "원음을 바탕으로 새 제안을 추가했어요. 적용하기 전까지 문구는 그대로예요.");
+      if (current() === clip) rows.find(row => row.cue === cue)?.updateCorrections(true);
+    } catch {
+      if (!controller.signal.aborted) {
+        recheckMessages.set(cue, "원음을 다시 인식하지 못했어요. 잠시 뒤 다시 시도해 주세요.");
+      }
+    } finally {
+      if (controller.signal.aborted) recheckMessages.set(cue, "다시 듣기를 취소했어요.");
+      rechecking = null;
+      if (!eventScope.signal.aborted) {
+        ui["progress-block"].hidden = true;
+        approvalState();
+      }
+    }
   }
 
   function createCueRow(cue, rowIndex) {
@@ -321,6 +477,25 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     splitButton.setAttribute("aria-label", `자막 ${rowIndex + 1} 나누기`);
     removeButton.setAttribute("aria-label", `자막 ${rowIndex + 1} 삭제`);
     meta.append(name, replayButton, splitButton, removeButton);
+    const recheck = canRecheck ? makeElement("button", "text-button", "AI로 다시 듣기") : null;
+    const recheckStatus = makeElement("p", "input-note review-flag");
+    recheckStatus.hidden = true;
+    recheckStatus.setAttribute("role", "status");
+    if (recheck) {
+      recheck.type = "button";
+      recheck.setAttribute("aria-label", `자막 ${rowIndex + 1} AI로 다시 듣기`);
+      meta.append(recheck);
+      on(recheck, "click", () => recheckCue(cue));
+    }
+    function updateRecheck() {
+      if (!recheck) return;
+      const unavailable = recheckEligibility(cue, current());
+      recheck.hidden = Boolean(unavailable);
+      recheck.disabled = Boolean(unavailable || rechecking || finalizing || importing || saving);
+      const message = recheckMessages.get(cue) || unavailable;
+      recheckStatus.textContent = message;
+      recheckStatus.hidden = !message;
+    }
     const times = makeElement("div", "review-cue-times");
     for (const [key, label] of [["start", "시작 (초)"], ["end", "끝 (초)"]]) {
       const input = makeElement("input");
@@ -339,6 +514,10 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     text.value = cue.text;
     text.setAttribute("aria-label", `자막 ${rowIndex + 1} 문구`);
     const original = makeElement("p", "input-note review-original");
+    const orthography = makeElement("p", "input-note review-original");
+    const surfaceEdits = (cue.orthography || []).map(edit => `${edit.original} → ${edit.replacement}`);
+    orthography.hidden = surfaceEdits.length === 0;
+    orthography.textContent = surfaceEdits.length ? `표기 교정 · ${surfaceEdits.join(", ")}` : "";
     const flagged = cue.flags?.length || cue.timing === "estimated";
     const flag = makeElement("p", "input-note review-flag", cue.flags?.length
       ? cue.flags.join(" · ") : "초안의 타임코드는 추정값이에요. 원본을 들어 확인하세요.");
@@ -353,10 +532,22 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     error.hidden = true;
     error.id = `review-cue-error-${rowIndex}`;
     text.setAttribute("aria-describedby", error.id);
-    row.append(meta, times, text, original, flag, error);
+    row.append(meta, times, text, orthography, original, flag, recheckStatus, error);
+    let corrections;
+    function updateCorrections(open = false) {
+      const shouldOpen = open || corrections?.panel.open;
+      corrections?.panel.remove();
+      corrections = correctionPanel(cue, text, updateOriginal);
+      if (corrections) {
+        row.insertBefore(corrections.panel, error);
+        corrections.panel.open = Boolean(shouldOpen);
+      }
+    }
+    updateCorrections();
     on(text, "input", () => {
       editCue(cue, "text", text.value);
       updateOriginal();
+      corrections?.refresh();
     });
     on(replayButton, "click", () => replay(cue));
     on(splitButton, "click", () => splitCue(cue, rowIndex, text.selectionStart));
@@ -367,7 +558,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
       renderRows();
       (rows[Math.min(rowIndex, rows.length - 1)]?.text || ui.add).focus();
     });
-    return {cue, row, error, text};
+    return {cue, row, error, text, updateRecheck, updateCorrections};
   }
 
   function renderRows() {
@@ -389,6 +580,13 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
     replayEnd = null;
     ui.video.pause();
     const clip = current();
+    const actualProfile = clip.captionProfile || draft.captionProfile;
+    const profileLabel = actualProfile === "unavailable" ? "음성 인식을 완료하지 못했어요."
+      : actualProfile === "fast" && requestedProfile === "quality" ? "인식 모드 · 고정밀 모델 대신 빠른 초안으로 전환"
+      : actualProfile === "quality" && clip.audioStatus === "captioned" ? "인식 모드 · 고정밀 초안"
+      : actualProfile === "fast" && clip.audioStatus === "captioned" ? "인식 모드 · 빠른 초안" : "";
+    ui["caption-profile"].textContent = profileLabel;
+    ui["caption-profile"].hidden = !profileLabel;
     ui["clip-time"].textContent = `원본 ${timeCode(clip.start)} – ${timeCode(clip.end)}`;
     ui.seek.max = clipDuration(clip);
     seekTo(0);
@@ -435,7 +633,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
   }
 
   async function saveDraft() {
-    if (saving || finalizing || importing) return;
+    if (saving || finalizing || importing || rechecking) return;
     const savedRevision = revision;
     const snapshot = structuredClone(draft);
     saving = true;
@@ -461,6 +659,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
 
   function destroy() {
     eventScope.abort();
+    rechecking?.controller.abort();
     window.cancelAnimationFrame(frame);
     ui.video.pause();
     if (dialog.open) dialog.close();
@@ -470,7 +669,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
   }
 
   async function finish() {
-    if (finalizing || importing || saving || !draft.clips.every(clip => clip.reviewed && !cueIssues(clip, metrics).size)) return;
+    if (finalizing || importing || saving || rechecking || !draft.clips.every(clip => clip.reviewed && !cueIssues(clip, metrics).size)) return;
     finalizing = true;
     ui.fields.disabled = ui.close.disabled = true;
     ui.video.pause();
@@ -505,7 +704,10 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave) {
 
   on(ui.clip, "change", selectClip);
   on(ui.close, "click", () => dialog.close());
-  on(dialog, "close", () => ui.video.pause());
+  on(dialog, "close", () => {
+    ui.video.pause();
+    rechecking?.controller.abort();
+  });
   on(dialog, "cancel", event => { if (finalizing) event.preventDefault(); });
   on(ui.add, "click", addCue);
   on(ui["load-srt"], "click", () => ui.srt.click());
