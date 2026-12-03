@@ -823,6 +823,61 @@ function makeDownload(text, url, filename) {
   return link;
 }
 
+function videoSaveOptions(blob, url, filename) {
+  const details = element("details", "result-save-options");
+  const actions = element("div", "result-actions");
+  const status = element("p", "result-save-status");
+  status.setAttribute("role", "status");
+
+  const open = element("a", "secondary-button", "영상 열기");
+  open.href = url;
+  open.target = "_blank";
+  open.rel = "noopener noreferrer";
+  actions.append(open);
+
+  function addSaveAction(label, action) {
+    const button = element("button", "secondary-button", label);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      status.textContent = "";
+      try {
+        status.textContent = await action();
+      } catch (error) {
+        if (error.name !== "AbortError") {
+          status.textContent = "저장 창을 사용할 수 없어요. 영상 열기로 다시 시도해 주세요.";
+        }
+      } finally {
+        button.disabled = false;
+      }
+    });
+    actions.append(button);
+  }
+
+  if (blob && window.top === window && typeof window.showSaveFilePicker === "function") {
+    addSaveAction("파일로 저장", async () => {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: filename,
+        types: [{ description: "MP4 영상", accept: { "video/mp4": [".mp4"] } }],
+      });
+      await blob.stream().pipeTo(await handle.createWritable());
+      return "MP4를 저장했어요.";
+    });
+  }
+  if (blob && typeof navigator.canShare === "function" && typeof navigator.share === "function") {
+    const files = [new File([blob], filename, { type: "video/mp4" })];
+    if (navigator.canShare({ files })) {
+      addSaveAction("공유·저장", async () => {
+        await navigator.share({ files });
+        return "";
+      });
+    }
+  }
+
+  details.append(element("summary", "", "다른 저장 방법"), actions, status);
+  return details;
+}
+
 function resultCard(clip, index) {
   const title = clip.title || `쇼츠 ${index + 1}`;
   const card = element("article", "result-card");
@@ -848,9 +903,13 @@ function resultCard(clip, index) {
   const links = element("div", "result-actions");
   links.append(makeDownload("MP4 다운로드", url, clip.filename));
   if (clip.srt) links.append(makeDownload("SRT 다운로드", objectUrl(clip.srt), clip.filename.replace(/\.mp4$/i, ".srt")));
-  info.append(links);
+  info.append(links, videoSaveOptions(clip.blob, url, clip.filename));
   card.append(video, info);
   return card;
+}
+
+for (const link of document.querySelectorAll("#samples .result-actions a[download]")) {
+  link.parentElement.after(videoSaveOptions(null, link.href, link.download));
 }
 
 function showResults(job) {

@@ -947,8 +947,8 @@ function resultCard(jobId, clip, index) {
     info.append(element("p", "result-time", `원본 ${formatTime(clip.start)} – ${formatTime(clip.end)} · ${Math.round(clip.duration || clip.end - clip.start)}초`));
   }
   const links = element("div", "result-actions");
-  links.append(makeDownload("MP4 다운로드", fileUrl(jobId, clip.filename), clip.filename));
-  if (clip.subtitle) links.append(makeDownload("자막 SRT", fileUrl(jobId, clip.subtitle), clip.subtitle));
+  links.append(makeDownload("MP4 다운로드", `${video.src}?download=1`, clip.filename));
+  if (clip.subtitle) links.append(makeDownload("자막 SRT", `${fileUrl(jobId, clip.subtitle)}?download=1`, clip.subtitle));
   info.append(links);
   card.append(video, info);
   return card;
