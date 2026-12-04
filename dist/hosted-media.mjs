@@ -7,22 +7,13 @@ import {selectClipHeadline} from "./clip-headline.mjs";
 import {selectHighlights} from "./highlight-selection.mjs";
 import {placeSourceSpeech, planSourceSpeech} from "./source-speech-scan.mjs";
 import {BACKGROUND_MUSIC_TRACKS, createBackgroundMixer} from "./background-music.mjs";
+import {portraitPanel, portraitPresets as formats} from "./portrait-layout.mjs";
 
-const formats = {
-  lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
-  review: { name: "제품·리뷰", layout: "blur", color: "#101922", accent: "#8bddfa", top: 536, height: 824 },
-  sports: { name: "스포츠", layout: "panel", color: "#081c39", accent: "#ffd548", top: 518, height: 842 },
-  creator: { name: "크리에이터", layout: "fill", color: "#091310", accent: "#58e3d2" },
-  interview: { name: "인터뷰", layout: "fill", color: "#171212", accent: "#ffd0ab" },
-  gaming: { name: "게임·콘텐츠", layout: "panel", color: "#151023", accent: "#bba1ff", top: 518, height: 842 },
-  brand: { name: "브랜드", layout: "blur", color: "#1a1219", accent: "#ff9f84", top: 526, height: 834 },
-};
 const CANVAS_HEIGHT = 1920;
 const HEADLINE_TOP = 110;
 const HEADLINE_BOTTOM = 438;
 const HEADLINE_CENTER = 286;
 const HEADLINE_INK_BOTTOM = 430;
-const HEADSPACE_RECLAIM = 120;
 const OUTPUT_FPS = 30;
 const MAX_ANALYSIS_POINTS = 180;
 const SPEECH_SAMPLE_RATE = 16000;
@@ -68,9 +59,11 @@ export async function restoreSourceVideoStart(source, draft) {
 
 function fit(ctx, frame, x, y, width, height, mode) {
   const fill = mode === "fill";
-  const ratio = (fill ? Math.max : Math.min)(width / frame.width, height / frame.height);
-  const drawW = frame.width * ratio;
-  const drawH = frame.height * ratio;
+  const frameWidth = frame.videoWidth ?? frame.width;
+  const frameHeight = frame.videoHeight ?? frame.height;
+  const ratio = (fill ? Math.max : Math.min)(width / frameWidth, height / frameHeight);
+  const drawW = frameWidth * ratio;
+  const drawH = frameHeight * ratio;
   const imageTop = fill ? y + (height - drawH) / 2 : y;
   ctx.drawImage(frame, x + (width - drawW) / 2, imageTop, drawW, drawH);
 }
@@ -162,14 +155,15 @@ function drawHeadline(ctx, width, height, preset, title) {
 
 function drawFrame(ctx, canvas, frame, preset, caption, captionStyle, at, title) {
   const {width, height} = canvas;
+  const layout = {showTitle:Boolean(title),sourceAspect:(frame.videoWidth ?? frame.width) / (frame.videoHeight ?? frame.height)};
   ctx.fillStyle = preset.color;
   ctx.fillRect(0, 0, width, height);
   if (preset.layout === "fill") {
     fit(ctx, frame, 0, 0, width, height, "fill");
   } else {
-    const reclaim = title ? 0 : HEADSPACE_RECLAIM;
-    const panelTop = Math.round(height * (preset.top - reclaim) / CANVAS_HEIGHT);
-    const panelBottom = Math.round(height * (preset.top + preset.height) / CANVAS_HEIGHT);
+    const panel = portraitPanel(preset,layout);
+    const panelTop = Math.round(height * panel.top);
+    const panelBottom = Math.round(height * panel.bottom);
     const panelHeight = panelBottom - panelTop;
     if (preset.layout === "blur") {
       ctx.save();
@@ -183,7 +177,26 @@ function drawFrame(ctx, canvas, frame, preset, caption, captionStyle, at, title)
     fit(ctx, frame, 0, panelTop, width, panelHeight, "contain");
   }
   if (title) drawHeadline(ctx, width, height, preset, title);
-  if (caption) drawCaption(ctx, canvas, caption, at, captionStyle, preset);
+  if (caption) drawCaption(ctx, canvas, caption, at, captionStyle, preset, layout);
+}
+
+/** Paint the same portrait composition used by the MP4 at the review playhead. */
+export function createPortraitPreview(canvas, {preset, width = 720, captionStyle = {}} = {}) {
+  const format = formats[preset];
+  const context = canvas?.getContext("2d",{alpha:false});
+  if (!format || !context) return null;
+  canvas.width = width;
+  canvas.height = width * 16 / 9;
+  let previousHeadline;
+  let title;
+  return (video,caption,at,headline) => {
+    if (video.readyState < 2 || video.seeking || !video.videoWidth || !video.videoHeight) return;
+    if (headline !== previousHeadline) {
+      previousHeadline = headline;
+      title = layoutHeadline(context,width,String(headline || "").replace(/\s+/gu," ").trim().slice(0,110));
+    }
+    drawFrame(context,canvas,video,format,caption,captionStyle,at,title);
+  };
 }
 
 function planWindows(total, count, desired) {

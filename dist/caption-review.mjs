@@ -1,4 +1,5 @@
 import * as captionLayout from "./caption-layout.mjs";
+import {createPortraitPreview} from "./hosted-media.mjs";
 
 const {approveCaptionCues, captionMeasurer, splitKoreanCaptionLines, preferredCaptionBreak} = captionLayout;
 
@@ -184,6 +185,15 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   const videoUrl = URL.createObjectURL(file);
   const videoStart = Number.isFinite(draft.source?.videoStart) ? draft.source.videoStart : 0;
   const metrics = captionMeasurer(draft.settings?.width || 720, draft.settings?.captionStyle || {});
+  const paintPortrait = ui["toggle-playback"] && createPortraitPreview(ui.portrait,draft.settings);
+  if (paintPortrait) {
+    ui.video.hidden = true;
+    ui.video.controls = false;
+    ui.portrait.hidden = false;
+    ui["toggle-playback"].hidden = false;
+    ui["toggle-playback"].disabled = false;
+    ui["toggle-playback"].textContent = "재생";
+  }
   let index = 0;
   let replayEnd = null;
   let frame = 0;
@@ -194,6 +204,9 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   let revision = 0;
   let rows = [];
   let overlayText = null;
+  let previewCaption;
+  let previewCaptionKey;
+  let lastPaint;
   const syncUndo = new WeakMap();
   const recheckMessages = new WeakMap();
   const canRecheck = typeof onRecheck === "function" && Array.isArray(draft.settings?.glossary) && draft.settings.glossary.length > 0;
@@ -231,6 +244,28 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   function showCaption(time) {
     const active = current().cues.find(cue => time >= cue.start && time < cue.end && cue.text.trim());
     const text = active?.text ?? "";
+    if (paintPortrait) {
+      if (ui.video.readyState < 2 || ui.video.seeking) return;
+      const key = active ? `${index}:${revision}:${active.id}:${active.start}:${active.end}:${text}` : "";
+      if (key !== previewCaptionKey) {
+        previewCaptionKey = key;
+        previewCaption = null;
+        if (active) {
+          try {
+            [previewCaption] = approveCaptionCues([active],clipDuration(current()),metrics,current().originalCues);
+          } catch {
+            // While a cue is being edited, follow the playhead even if approval would reject it.
+            previewCaption = {rows:splitKoreanCaptionLines(text,metrics).slice(0,2).map(line => line.split(" ")),words:[]};
+          }
+        }
+      }
+      const title = current().title || "";
+      if (lastPaint?.index === index && lastPaint.key === key && lastPaint.title === title &&
+          (ui.video.paused ? time === lastPaint.time : Math.abs(time - lastPaint.time) < FRAME_SECONDS)) return;
+      paintPortrait(ui.video,previewCaption,time,title);
+      lastPaint = {index,key,title,time};
+      return;
+    }
     if (text !== overlayText) {
       overlayText = text;
       ui.overlay.textContent = text && splitKoreanCaptionLines ? splitKoreanCaptionLines(text, metrics).join("\n") : text;
@@ -372,6 +407,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui.clip.options[index].textContent = `${index + 1}. ${title || "쇼츠"}`;
     showHeadlineMode(clip);
     noteDraftChange();
+    showCaption(clipTime(playbackTime()));
   }
 
   function syncStatus(message, error = false) {
@@ -957,6 +993,19 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     replayEnd = null;
     seekTo(ui.seek.valueAsNumber);
   });
+  if (paintPortrait) {
+    on(ui["toggle-playback"], "click", () => {
+      if (!ui.video.paused) ui.video.pause();
+      else {
+        if (playbackTime() >= clipDuration(current()) - TIME_EPSILON) seekTo(0);
+        void ui.video.play().catch(() => {
+          ui["preview-error"].textContent = "이 브라우저에서 원본 영상을 재생하지 못했어요.";
+          ui["preview-error"].hidden = false;
+        });
+      }
+    });
+    on(ui.video,"loadeddata",updateTime);
+  }
   on(ui.waveform, "click", event => {
     const box = ui.waveform.getBoundingClientRect();
     replayEnd = null;
@@ -967,17 +1016,20 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     approvalState();
   });
   on(ui.video, "play", () => {
+    if (paintPortrait) ui["toggle-playback"].textContent = "일시정지";
     const elapsed = playbackTime();
     if (elapsed < -.001 || elapsed >= clipDuration(current())) seekTo(0);
     window.cancelAnimationFrame(frame);
     updateWhilePlaying();
   });
   on(ui.video, "pause", () => {
+    if (paintPortrait) ui["toggle-playback"].textContent = "재생";
     replayEnd = null;
     window.cancelAnimationFrame(frame);
   });
   on(ui.video, "seeked", updateTime);
   on(ui.video, "error", () => {
+    if (paintPortrait) ui["toggle-playback"].disabled = true;
     ui["preview-error"].textContent = "이 브라우저에서 원본 영상을 재생하지 못했어요.";
     ui["preview-error"].hidden = false;
     approvalState();

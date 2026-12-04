@@ -1,47 +1,47 @@
-"use strict";
+import {captionAnchor, portraitPanel, portraitPresets} from "./portrait-layout.mjs";
 
 const presets = [
   {
     id: "lecture", group: "education", label: "강의·교육", name: "강의 하이라이트",
     description: "판서와 자료가 보이는 레이아웃", headline: ["복잡한 개념을", "한 문장으로 정리"],
     sample: ["오늘의 ", "핵심 공식", "이에요"], accent: "#a6f36c", fill: "#100e12",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 33%", captionAt: "78.125%", font: "sans",
+    crop: "center 33%", font: "sans",
   },
   {
     id: "review", group: "product", label: "패션·리뷰", name: "제품 리뷰",
     description: "원본 비율과 제품 디테일 유지", headline: ["직접 써보니", "달랐던 세 가지"],
     sample: ["이 부분이 ", "제일 편해요", ""], accent: "#8bddfa", fill: "#231919",
-    top: "27.9167%", bottom: "29.1667%", crop: "center 30%", blur: true, captionAt: "78.125%", font: "sans",
+    crop: "center 30%", font: "sans",
   },
   {
     id: "sports", group: "action", label: "스포츠", name: "스포츠 분석",
     description: "와이드 샷과 핵심 수치 강조", headline: ["승부를 가른", "마지막 한 번의 샷"],
     sample: ["포인트는 ", "거리에", " 있어요"], accent: "#ffd548", fill: "#081c39",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 13%", captionAt: "78.125%", font: "sans",
+    crop: "center 13%", font: "sans",
   },
   {
     id: "creator", group: "talk", label: "크리에이터", name: "크리에이터 토크",
     description: "화자를 화면 가득 담는 세로 컷",
     sample: ["성장에는 ", "순서가", " 있어요"], accent: "#58e3d2", fill: "#191826",
-    top: "0%", bottom: "0%", crop: "52% center", captionAt: "64.5833%", font: "sans", full: true,
+    crop: "52% center", font: "sans",
   },
   {
     id: "interview", group: "talk", label: "인터뷰", name: "인터뷰 한 컷",
     description: "인물 중심 구도와 차분한 명조",
     sample: ["제게는 ", "전환점", "이었어요"], accent: "#ffd0ab", fill: "#241e20",
-    top: "0%", bottom: "0%", crop: "46% center", captionAt: "64.5833%", font: "serif", full: true,
+    crop: "46% center", font: "serif",
   },
   {
     id: "gaming", group: "action", label: "게임·콘텐츠", name: "게임 하이라이트",
     description: "게임 화면과 UI가 보이는 와이드 컷", headline: ["마지막 10초에", "이렇게 뒤집었다"],
     sample: ["지금이 ", "타이밍", "이에요"], accent: "#bba1ff", fill: "#151023",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 49%", captionAt: "78.125%", font: "sans",
+    crop: "center 49%", font: "sans",
   },
   {
     id: "brand", group: "product", label: "브랜드", name: "브랜드 스토리",
     description: "원본과 어울리는 블러 배경", headline: ["매일 손이 가는", "작은 이유"],
     sample: ["자세히 보면 ", "디테일", "이 보여요"], accent: "#ff9f84", fill: "#2c1b1e",
-    top: "27.3958%", bottom: "29.1667%", crop: "center 52%", blur: true, captionAt: "78.125%", font: "sans",
+    crop: "center 52%", font: "sans",
   },
 ];
 
@@ -49,7 +49,7 @@ const colors = [
   ["#ffffff", "흰색"], ["#a6f36c", "연두"], ["#8bddfa", "하늘색"], ["#ffd548", "노랑"],
   ["#58e3d2", "민트"], ["#ffd0ab", "살구"], ["#bba1ff", "라벤더"], ["#ff9f84", "코랄"],
 ];
-const captionHeights = { upper: "28%", center: "54%", lower: "75%" };
+const defaultSourceAspect = 16 / 9;
 const captionSizes = {
   small: "clamp(10px, 5.5cqw, 13px)",
   medium: "clamp(11px, 7.1cqw, 17px)",
@@ -64,7 +64,7 @@ const captionRecommendations = {
   lecture: { size: "medium", style: "boxed", highlight: true },
   review: { size: "medium", style: "outline", highlight: true },
   sports: { size: "large", style: "boxed", highlight: true },
-  creator: { position: "lower", size: "medium", style: "outline", highlight: true },
+  creator: { size: "medium", style: "outline", highlight: true },
   interview: { position: "center", size: "medium", style: "outline", highlight: false },
   gaming: { size: "large", style: "boxed", highlight: true },
   brand: { size: "small", style: "outline", highlight: false },
@@ -149,6 +149,7 @@ let unloadGuardActive = false;
 let displayedResultWarnings = [];
 let pendingReview = null;
 let sourcePreviewUrl = "";
+let sourcePreviewAspect = defaultSourceAspect;
 let musicPreviewUrl = "";
 let musicPreviewRequest = 0;
 
@@ -166,14 +167,13 @@ function createFormat(preset) {
   button.setAttribute("role", "radio");
   button.setAttribute("aria-label", preset.name + ", " + preset.description);
 
-  const poster = element("span", `poster ${preset.id}${preset.full ? " legend-dark" : ""}`);
+  const {layout} = portraitPresets[preset.id];
+  const poster = element("span", `poster ${preset.id}${layout === "fill" ? " legend-dark" : ""}`);
   poster.setAttribute("aria-hidden", "true");
   poster.style.setProperty("--poster-image", `url("/assets/${preset.id}.webp")`);
   poster.style.setProperty("--poster-base", preset.fill);
-  poster.style.setProperty("--media-top", preset.top);
-  poster.style.setProperty("--media-bottom", preset.bottom);
   poster.style.setProperty("--image-position", preset.crop);
-  poster.style.setProperty("--back-opacity", preset.blur ? ".9" : "0");
+  poster.style.setProperty("--back-opacity", layout === "blur" ? ".9" : "0");
   poster.append(
     element("span", "poster-back"), element("span", "poster-media"), element("span", "poster-gradient"),
     element("span", "poster-category", preset.label), element("span", "poster-check", "✓"),
@@ -201,9 +201,12 @@ function updateFormats() {
   let selectedVisible = false;
   const showHeadline = view["show-headline"].checked;
   const customHeadline = showHeadline ? view["video-headline"].value.trim() : "";
+  const editing = state.sourceMode === "file";
+  const sourceAspect = editing ? sourcePreviewAspect : defaultSourceAspect;
+  const fullFrame = portraitPresets[state.preset.id].layout === "fill";
   view["video-headline"].disabled = !showHeadline;
-  view["video-headline"].placeholder = state.preset.full ? "표시할 제목을 직접 입력" : "비워 두면 자동 제목";
-  view["headline-help"].textContent = state.preset.full
+  view["video-headline"].placeholder = fullFrame ? "표시할 제목을 직접 입력" : "비워 두면 자동 제목";
+  view["headline-help"].textContent = fullFrame
     ? "인물형은 직접 입력한 제목을 표시해요." : "비우면 영상의 말에서 자동 제목을 골라요.";
 
   for (const preset of presets) {
@@ -216,28 +219,40 @@ function updateFormats() {
     if (visible && !firstVisible) firstVisible = button;
     selectedVisible ||= selected && visible;
 
-    const accent = selected ? state.accent : preset.accent;
-    const position = selected ? view["caption-position"].value : "auto";
-    const font = selected ? view["caption-font"].value : preset.font;
-    const size = selected ? view["caption-size"].value : "medium";
-    const highlight = !selected || view["caption-highlight"].checked;
+    const useSettings = selected && editing;
+    const recommendation = captionRecommendations[preset.id];
+    const accent = useSettings ? state.accent : preset.accent;
+    const position = useSettings ? view["caption-position"].value : recommendation.position || "auto";
+    const font = useSettings ? view["caption-font"].value : preset.font;
+    const size = useSettings ? view["caption-size"].value : recommendation.size;
+    const style = useSettings ? view["caption-style"].value : recommendation.style;
+    const highlight = useSettings ? view["caption-highlight"].checked : recommendation.highlight;
+    const format = portraitPresets[preset.id];
     const poster = button.querySelector(".poster");
     const title = poster.querySelector(".poster-headline");
-    const manualTitle = selected && customHeadline ? customHeadline : "";
+    const manualTitle = useSettings ? customHeadline : "";
     if ((title.dataset.manualTitle || "") !== manualTitle) {
       title.dataset.manualTitle = manualTitle;
       const lines = manualTitle ? [manualTitle] : preset.headline || [];
       title.replaceChildren(...lines.map((line) => element("span", "", line)));
     }
     title.classList.toggle("is-custom", Boolean(manualTitle));
-    title.hidden = (selected && !showHeadline) || !(manualTitle || preset.headline);
+    title.hidden = (useSettings && !showHeadline) || !(manualTitle || preset.headline);
+    const geometry = {showTitle: !title.hidden, sourceAspect};
+    const panel = portraitPanel(format, geometry);
+    const mediaWidth = format.layout === "fill" ? 1
+      : Math.min(1, (panel.contentBottom - panel.top) * sourceAspect * defaultSourceAspect);
+    poster.style.setProperty("--media-top", `${panel.top * 100}%`);
+    poster.style.setProperty("--panel-bottom", `${(1 - panel.bottom) * 100}%`);
+    poster.style.setProperty("--media-bottom", `${(1 - panel.contentBottom) * 100}%`);
+    poster.style.setProperty("--media-side", `${(1 - mediaWidth) * 50}%`);
     poster.style.setProperty("--poster-accent", accent);
     poster.style.setProperty("--caption-highlight", highlight ? accent : "currentColor");
-    poster.style.setProperty("--caption-y", captionHeights[position] || preset.captionAt);
-    poster.classList.toggle("boxed-captions", selected && view["caption-style"].value === "boxed");
+    poster.style.setProperty("--caption-y", `${captionAnchor(position, format, geometry) * 100}%`);
+    poster.classList.toggle("boxed-captions", style === "boxed");
     poster.style.setProperty("--caption-font", captionFonts[font]);
     poster.style.setProperty("--caption-font-size", captionSizes[size]);
-    poster.querySelector(".poster-captions").hidden = selected && !view.captions.checked;
+    poster.querySelector(".poster-captions").hidden = useSettings && !view.captions.checked;
   }
 
   if (firstVisible && !selectedVisible) firstVisible.tabIndex = 0;
@@ -422,6 +437,7 @@ async function loadSourceSrt(file) {
 
 function updateSource() {
   const source = state.source;
+  sourcePreviewAspect = defaultSourceAspect;
   view["picked-file"].hidden = !source;
   view["source-pick"].hidden = Boolean(source);
   view["source-drop"].classList.toggle("has-file", Boolean(source));
@@ -449,6 +465,7 @@ function updateSource() {
       ? "vidIQ 원본을 불러왔어요. 아래에서 원본을 확인하고 쇼츠 설정을 선택하세요."
       : "원본을 미리 보고 쇼츠 설정을 선택하세요.") : "";
   }
+  updateFormats();
   updateCount();
 }
 
@@ -664,6 +681,12 @@ function initSource() {
   });
 
   view["source-pick"].addEventListener("click", () => view["source-input"].click());
+  const preview = view["source-preview-video"];
+  preview?.addEventListener("loadedmetadata", () => {
+    if (!state.source || preview.currentSrc !== sourcePreviewUrl || !preview.videoWidth || !preview.videoHeight) return;
+    sourcePreviewAspect = preview.videoWidth / preview.videoHeight;
+    updateFormats();
+  });
   view["source-input"].addEventListener("change", () => {
     setSource(view["source-input"].files[0]);
     view["source-input"].value = "";

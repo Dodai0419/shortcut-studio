@@ -57,7 +57,6 @@ class Preset:
     accent: str
     panel_top: int
     panel_height: int
-    caption_y: int
     font: str = "sans"
 
 
@@ -66,16 +65,21 @@ _TITLE_BOTTOM = 438
 _TITLE_CENTER = 286
 _TITLE_PANEL_ANCHOR = 438
 _NO_TITLE_SHIFT = 120
+_PANEL_CAPTION_MAX_Y = 1330
+_PANEL_CAPTION_GAP = 56
+_FILL_CAPTION_Y = 1240
+_DEFAULT_DISPLAY_ASPECT = 16 / 9
+_CAPTION_POSITION = {"upper": .28, "top": .28, "center": .54, "middle": .54, "lower": .75, "bottom": .75}
 
 
 PRESETS = {
-    "lecture": Preset("강의 · 교육", "panel", "101513", "A6F36C", 518, 842, 1500),
-    "review": Preset("제품 · 리뷰", "blur-panel", "101922", "8BDDFA", 536, 824, 1500),
-    "sports": Preset("스포츠", "panel", "081C39", "FFD548", 518, 842, 1500),
-    "creator": Preset("크리에이터", "fill", "091310", "58E3D2", 0, 1920, 1240),
-    "interview": Preset("인터뷰", "fill", "171212", "FFD0AB", 0, 1920, 1240, "serif"),
-    "gaming": Preset("게임 · 콘텐츠", "panel", "151023", "BBA1FF", 518, 842, 1500),
-    "brand": Preset("브랜드", "blur-panel", "1A1219", "FF9F84", 526, 834, 1500),
+    "lecture": Preset("강의 · 교육", "panel", "101513", "A6F36C", 518, 842),
+    "review": Preset("제품 · 리뷰", "blur-panel", "101922", "8BDDFA", 536, 824),
+    "sports": Preset("스포츠", "panel", "081C39", "FFD548", 518, 842),
+    "creator": Preset("크리에이터", "fill", "091310", "58E3D2", 0, 1920),
+    "interview": Preset("인터뷰", "fill", "171212", "FFD0AB", 0, 1920, "serif"),
+    "gaming": Preset("게임 · 콘텐츠", "panel", "151023", "BBA1FF", 518, 842),
+    "brand": Preset("브랜드", "blur-panel", "1A1219", "FF9F84", 526, 834),
 }
 _CAPTION_FONTS = {"sans": "Noto Sans CJK KR", "serif": "Noto Serif CJK KR", "mono": "DejaVu Sans Mono"}
 _CAPTION_SIZES = {"small": 50, "medium": 61, "large": 72}
@@ -141,15 +145,19 @@ def probe_media(path):
     width, height = video.get("width", 0), video.get("height", 0)
     if not duration or not width or not height:
         raise PipelineError("영상 길이 또는 해상도를 확인할 수 없습니다.")
+    sample_aspect = _frame_rate(str(video.get("sample_aspect_ratio") or "").replace(":", "/")) or 1
+    display_aspect = width * sample_aspect / height
     rotation = next((item["rotation"] for item in video.get("side_data_list", []) if "rotation" in item), 0)
     if abs(rotation) % 180 == 90:
         width, height = height, width
+        display_aspect = 1 / display_aspect
     audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
     fps = _frame_rate(video.get("avg_frame_rate")) or _frame_rate(video.get("r_frame_rate")) or 30.0
     return {
         "duration": duration,
         "width": width,
         "height": height,
+        "display_aspect": display_aspect,
         "fps": fps,
         "frame_count": int(_positive(video.get("nb_frames"), max(1, round(duration * fps)))),
         "has_audio": audio is not None,
@@ -940,15 +948,30 @@ def _ass_style(name, font, size, color, bold, border_style, outline, shadow):
             f"{bold},0,0,0,100,100,0,0,{border_style},{outline},{shadow},5,90,140,0,1")
 
 
-def _write_ass(path, cues, headline, length, preset, settings, font_size, columns):
+def _panel_dimensions(preset, headline):
+    reclaim = 0 if headline else _NO_TITLE_SHIFT
+    return preset.panel_top - reclaim, preset.panel_height + reclaim
+
+
+def _caption_anchor(preset, position, display_aspect, headline):
+    manual = _CAPTION_POSITION.get(str(position).lower())
+    if manual is not None:
+        return round(1920 * manual)
+    if preset.layout == "fill":
+        return _FILL_CAPTION_Y
+    top, height = _panel_dimensions(preset, headline)
+    aspect = _positive(display_aspect, _DEFAULT_DISPLAY_ASPECT)
+    return round(min(_PANEL_CAPTION_MAX_Y, top + min(height, 1080 / aspect) + _PANEL_CAPTION_GAP))
+
+
+def _write_ass(path, cues, headline, length, preset, settings, font_size, columns, *, display_aspect=_DEFAULT_DISPLAY_ASPECT):
     selected_accent = str(settings.get("accent") or preset.accent)
     accent = _ass_color(selected_accent.lstrip("#") if _HEX.fullmatch(selected_accent) else preset.accent)
     font_type = str(settings.get("font") or preset.font).lower()
     font = _CAPTION_FONTS.get(font_type, _CAPTION_FONTS[preset.font])
     box = settings.get("style") == "boxed"
     highlight = settings.get("highlight", True)
-    y = {"upper": 535, "top": 535, "middle": 1035, "center": 1035,
-         "lower": 1440, "bottom": 1440}.get(str(settings.get("position") or "auto").lower(), preset.caption_y)
+    y = _caption_anchor(preset, settings.get("position"), display_aspect, bool(headline))
     definitions = [
         "[Script Info]", "ScriptType: v4.00+", "PlayResX: 1080", "PlayResY: 1920", "WrapStyle: 2",
         "ScaledBorderAndShadow: yes", "YCbCr Matrix: TV.709", "", "[V4+ Styles]",
@@ -1009,9 +1032,9 @@ def _filter_graph(media, preset, width, subtitle_name, headline, focus):
         head_backdrop = f",drawbox=y=0:h={title_height}:c=black@0.43:t=fill" if headline else ""
         filters = [f"{source},{scale_fill}{head_backdrop}[stage]"]
     else:
-        reclaim = 0 if headline else _NO_TITLE_SHIFT
-        panel_top = round((preset.panel_top - reclaim) * height / 1920 / 2) * 2
-        panel_bottom = round((preset.panel_top + preset.panel_height) * height / 1920 / 2) * 2
+        anchor, box_height = _panel_dimensions(preset, bool(headline))
+        panel_top = round(anchor * height / 1920 / 2) * 2
+        panel_bottom = round((anchor + box_height) * height / 1920 / 2) * 2
         panel_height = panel_bottom - panel_top
         panel = f"scale={width}:{panel_height}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1[panel]"
         if preset.layout == "blur-panel":
@@ -1266,7 +1289,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
             style_file = f"{stem}.ass" if cues or printed_headline else None
             if style_file:
                 _write_ass(working / style_file, cues, printed_headline, end - start, render_preset, settings,
-                           font_size, columns)
+                           font_size, columns, display_aspect=media.get("display_aspect", _DEFAULT_DISPLAY_ASPECT))
             focus = None
             if render_preset.layout == "fill" and settings.get("auto_reframe", True):
                 try:

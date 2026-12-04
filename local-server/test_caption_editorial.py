@@ -1,6 +1,7 @@
 import unittest
 
-from pipeline import CaptionWord, _caption_rows, _caption_text, _clip_cues, _video_title, _wrap, approved_caption_cues
+from pipeline import (CaptionWord, PRESETS, _caption_anchor, _caption_rows, _caption_text, _clip_cues, _video_title,
+                      _wrap, approved_caption_cues)
 
 
 class CaptionEditorialTest(unittest.TestCase):
@@ -42,6 +43,20 @@ class CaptionEditorialTest(unittest.TestCase):
         self.assertTrue(title.endswith("…"))
         self.assertTrue(original.startswith(title[:-1]))
         self.assertLessEqual(len(_wrap(title, 22)), 2)
+
+    def test_automatic_caption_anchor_follows_panel_media_bottom(self):
+        lecture = PRESETS["lecture"]
+        self.assertEqual(_caption_anchor(lecture, "auto", 16 / 9, True), 1182)
+        self.assertEqual(_caption_anchor(lecture, "auto", 16 / 9, False), 1062)
+        self.assertEqual(_caption_anchor(lecture, "auto", 9 / 16, True), 1330)
+        self.assertEqual(_caption_anchor(PRESETS["creator"], "auto", 16 / 9, False), 1240)
+
+    def test_manual_caption_anchors_preserve_aliases_and_ignore_geometry(self):
+        for preset in (PRESETS["lecture"], PRESETS["interview"]):
+            for position, alias, expected in (("upper", "top", 538), ("center", "middle", 1037),
+                                               ("lower", "bottom", 1440)):
+                self.assertEqual(_caption_anchor(preset, position, 16 / 9, True), expected)
+                self.assertEqual(_caption_anchor(preset, alias, 9 / 16, False), expected)
 
 
 if __name__ == "__main__":

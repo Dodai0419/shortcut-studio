@@ -5,43 +5,43 @@ const presets = [
     id: "lecture", group: "education", label: "강의·교육", name: "강의 하이라이트",
     description: "판서와 자료가 보이는 레이아웃", headline: ["복잡한 개념을", "한 문장으로 정리"],
     sample: ["오늘의 ", "핵심 공식", "이에요"], accent: "#a6f36c", fill: "#100e12",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 33%", captionAt: "78.125%", font: "sans",
+    top: 518, height: 842, crop: "center 33%", font: "sans",
   },
   {
     id: "review", group: "product", label: "패션·리뷰", name: "제품 리뷰",
     description: "원본 비율과 제품 디테일 유지", headline: ["직접 써보니", "달랐던 세 가지"],
     sample: ["이 부분이 ", "제일 편해요", ""], accent: "#8bddfa", fill: "#231919",
-    top: "27.9167%", bottom: "29.1667%", crop: "center 30%", blur: true, captionAt: "78.125%", font: "sans",
+    top: 536, height: 824, crop: "center 30%", blur: true, font: "sans",
   },
   {
     id: "sports", group: "action", label: "스포츠", name: "스포츠 분석",
     description: "와이드 샷과 핵심 수치 강조", headline: ["승부를 가른", "마지막 한 번의 샷"],
     sample: ["포인트는 ", "거리에", " 있어요"], accent: "#ffd548", fill: "#081c39",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 13%", captionAt: "78.125%", font: "sans",
+    top: 518, height: 842, crop: "center 13%", font: "sans",
   },
   {
     id: "creator", group: "talk", label: "크리에이터", name: "크리에이터 토크",
     description: "화자를 화면 가득 담는 세로 컷",
     sample: ["성장에는 ", "순서가", " 있어요"], accent: "#58e3d2", fill: "#191826",
-    top: "0%", bottom: "0%", crop: "52% center", captionAt: "64.5833%", font: "sans", full: true,
+    top: 0, height: 1920, crop: "52% center", font: "sans", full: true,
   },
   {
     id: "interview", group: "talk", label: "인터뷰", name: "인터뷰 한 컷",
     description: "인물 중심 구도와 차분한 명조",
     sample: ["제게는 ", "전환점", "이었어요"], accent: "#ffd0ab", fill: "#241e20",
-    top: "0%", bottom: "0%", crop: "46% center", captionAt: "64.5833%", font: "serif", full: true,
+    top: 0, height: 1920, crop: "46% center", font: "serif", full: true,
   },
   {
     id: "gaming", group: "action", label: "게임·콘텐츠", name: "게임 하이라이트",
     description: "게임 화면과 UI가 보이는 와이드 컷", headline: ["마지막 10초에", "이렇게 뒤집었다"],
     sample: ["지금이 ", "타이밍", "이에요"], accent: "#bba1ff", fill: "#151023",
-    top: "26.9792%", bottom: "29.1667%", crop: "center 49%", captionAt: "78.125%", font: "sans",
+    top: 518, height: 842, crop: "center 49%", font: "sans",
   },
   {
     id: "brand", group: "product", label: "브랜드", name: "브랜드 스토리",
     description: "원본과 어울리는 블러 배경", headline: ["매일 손이 가는", "작은 이유"],
     sample: ["자세히 보면 ", "디테일", "이 보여요"], accent: "#ff9f84", fill: "#2c1b1e",
-    top: "27.3958%", bottom: "29.1667%", crop: "center 52%", blur: true, captionAt: "78.125%", font: "sans",
+    top: 526, height: 834, crop: "center 52%", blur: true, font: "sans",
   },
 ];
 
@@ -49,7 +49,10 @@ const colors = [
   ["#ffffff", "흰색"], ["#a6f36c", "연두"], ["#8bddfa", "하늘색"], ["#ffd548", "노랑"],
   ["#58e3d2", "민트"], ["#ffd0ab", "살구"], ["#bba1ff", "라벤더"], ["#ff9f84", "코랄"],
 ];
-const captionHeights = { upper: "28%", center: "54%", lower: "75%" };
+const captionHeights = { upper: 538, center: 1037, lower: 1440 };
+const previewWidth = 1080;
+const previewHeight = 1920;
+const defaultSourceAspect = 16 / 9;
 const captionSizes = {
   small: "clamp(10px, 5.5cqw, 13px)",
   medium: "clamp(11px, 7.1cqw, 17px)",
@@ -64,7 +67,7 @@ const captionRecommendations = {
   lecture: { size: "medium", style: "boxed", highlight: true },
   review: { size: "medium", style: "outline", highlight: true },
   sports: { size: "large", style: "boxed", highlight: true },
-  creator: { position: "lower", size: "medium", style: "outline", highlight: true },
+  creator: { size: "medium", style: "outline", highlight: true },
   interview: { position: "center", size: "medium", style: "outline", highlight: false },
   gaming: { size: "large", style: "boxed", highlight: true },
   brand: { size: "small", style: "outline", highlight: false },
@@ -118,6 +121,9 @@ const state = {
   filter: "all",
   sourceMode: "youtube",
   source: null,
+  fileAspect: null,
+  youtubeAspect: null,
+  stopMeasuringFile: null,
   sampleController: null,
   accent: presets[0].accent,
   busy: false,
@@ -145,8 +151,6 @@ function createFormat(preset) {
   poster.setAttribute("aria-hidden", "true");
   poster.style.setProperty("--poster-image", `url("/assets/${preset.id}.webp")`);
   poster.style.setProperty("--poster-base", preset.fill);
-  poster.style.setProperty("--media-top", preset.top);
-  poster.style.setProperty("--media-bottom", preset.bottom);
   poster.style.setProperty("--image-position", preset.crop);
   poster.style.setProperty("--back-opacity", preset.blur ? ".9" : "0");
   poster.append(
@@ -176,6 +180,10 @@ function createFormat(preset) {
 function updateFormats() {
   let firstVisible;
   let selectedVisible = false;
+  const localAspect = state.sourceMode === "file" ? state.fileAspect : null;
+  const remoteAspect = state.sourceMode === "youtube" && state.youtubeAspect?.url === canonicalYoutubeUrl(view["youtube-url"].value)
+    ? state.youtubeAspect.aspect : null;
+  const aspect = localAspect || remoteAspect || defaultSourceAspect;
 
   for (const preset of presets) {
     const button = formatButtons.get(preset.id);
@@ -188,14 +196,21 @@ function updateFormats() {
     selectedVisible ||= selected && visible;
 
     const accent = selected ? state.accent : preset.accent;
-    const position = selected ? view["caption-position"].value : "auto";
+    const position = selected ? view["caption-position"].value : captionRecommendations[preset.id].position || "auto";
     const font = selected ? view["caption-font"].value : preset.font;
     const size = selected ? view["caption-size"].value : "medium";
     const highlight = !selected || view["caption-highlight"].checked;
     const poster = button.querySelector(".poster");
     poster.style.setProperty("--poster-accent", accent);
     poster.style.setProperty("--caption-highlight", highlight ? accent : "currentColor");
-    poster.style.setProperty("--caption-y", captionHeights[position] || preset.captionAt);
+    const mediaHeight = preset.full ? previewHeight : Math.min(preset.height, previewWidth / aspect);
+    const mediaSide = preset.full ? 0 : Math.max(0, previewWidth - mediaHeight * aspect) / 2;
+    const autoY = preset.full ? 1240 : Math.round(Math.min(1330, preset.top + mediaHeight + 56));
+    poster.style.setProperty("--media-top", `${100 * preset.top / previewHeight}%`);
+    poster.style.setProperty("--media-bottom", `${100 * (previewHeight - preset.top - mediaHeight) / previewHeight}%`);
+    poster.style.setProperty("--media-side", `${100 * mediaSide / previewWidth}%`);
+    poster.style.setProperty("--panel-bottom", `${100 * (previewHeight - preset.top - preset.height) / previewHeight}%`);
+    poster.style.setProperty("--caption-y", `${100 * (captionHeights[position] || autoY) / previewHeight}%`);
     poster.classList.toggle("boxed-captions", selected && view["caption-style"].value === "boxed");
     poster.style.setProperty("--caption-font", captionFonts[font]);
     poster.style.setProperty("--caption-font-size", captionSizes[size]);
@@ -328,6 +343,41 @@ function updateSource() {
     view["picked-name"].title = source.name;
     view["picked-size"].textContent = humanBytes(source.size);
   }
+  updateFormats();
+}
+
+function measureFileAspect(file) {
+  state.stopMeasuringFile?.();
+  state.fileAspect = null;
+  if (!file) return;
+  const video = document.createElement("video");
+  const url = URL.createObjectURL(file);
+  const timer = window.setTimeout(dispose, 8000);
+  function dispose() {
+    window.clearTimeout(timer);
+    video.onloadedmetadata = video.onerror = null;
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+    state.stopMeasuringFile = null;
+  }
+  state.stopMeasuringFile = dispose;
+  video.preload = "metadata";
+  video.onloadedmetadata = () => {
+    if (state.source === file && video.videoWidth > 0 && video.videoHeight > 0) {
+      state.fileAspect = video.videoWidth / video.videoHeight;
+      updateFormats();
+    }
+    dispose();
+  };
+  video.onerror = dispose;
+  video.src = url;
+}
+
+function recordYoutubeAspect(url, aspect) {
+  if (typeof url !== "string" || !Number.isFinite(aspect) || aspect <= 0) return;
+  state.youtubeAspect = {url, aspect};
+  updateFormats();
 }
 
 function setSource(file) {
@@ -343,6 +393,7 @@ function setSource(file) {
   }
   if (state.sampleController) state.sampleController.abort();
   state.source = file;
+  measureFileAspect(file);
   updateSource();
   setError("");
 }
@@ -358,6 +409,7 @@ function setSourceMode(mode) {
     view[`source-panel-${source}`].hidden = !active;
   }
   if (mode !== "file") state.sampleController?.abort();
+  updateFormats();
   view["youtube-url"].removeAttribute("aria-invalid");
   setError("");
 }
@@ -439,6 +491,7 @@ function initSource() {
   view["youtube-url"].addEventListener("input", () => {
     view["youtube-url"].removeAttribute("aria-invalid");
     setError("");
+    if (state.youtubeAspect) updateFormats();
   });
 
   view["source-pick"].addEventListener("click", () => view["source-input"].click());
@@ -449,6 +502,7 @@ function initSource() {
   });
   view["source-remove"].addEventListener("click", () => {
     state.source = null;
+    measureFileAspect(null);
     updateSource();
     setError("");
     view["source-pick"].focus();
@@ -841,7 +895,7 @@ async function showReview(job) {
   const draft = await response.json().catch(() => null);
   if (!response.ok || !draft?.clips?.length) throw new Error(draft?.error || "자막 초안을 열지 못했어요.");
   closeReview();
-  state.review = { id: job.id, revision: draft.revision, clips: draft.clips, stop: null };
+  state.review = { id: job.id, revision: draft.revision, clips: draft.clips, stop: null, sourceUrl: job.source_url };
   try {
     const saved = JSON.parse(sessionStorage.getItem(`shortcut.review.${job.id}`));
     if (saved?.revision === draft.revision) {
@@ -1015,6 +1069,7 @@ async function followJob(initial) {
       return;
     }
     if (["completed", "succeeded", "done"].includes(statusOf(job))) {
+      recordYoutubeAspect(job.source_url, job.source?.display_aspect);
       try { sessionStorage.removeItem(`shortcut.review.${job.id}`); } catch { /* Ignore unavailable storage. */ }
       progress("done", 100);
       showResults(job);
@@ -1195,7 +1250,11 @@ fetch("/api/health", { cache: "no-store" }).then((response) => response.ok ? res
   updateKoreanModelChoice();
 }).catch(() => { /* Standard recognition remains available. */ });
 view["review-clip"].addEventListener("change", selectReviewClip);
-view["review-video"].addEventListener("loadedmetadata", selectReviewClip);
+view["review-video"].addEventListener("loadedmetadata", () => {
+  const video = view["review-video"];
+  recordYoutubeAspect(state.review?.sourceUrl, video.videoWidth / video.videoHeight);
+  selectReviewClip();
+});
 view["review-video"].addEventListener("timeupdate", () => {
   const clip = currentReviewClip();
   if (!clip) return;

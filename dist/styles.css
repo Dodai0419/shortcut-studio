@@ -172,7 +172,7 @@ h1, h2, h3, p, figure { margin: 0; }
 }
 .poster-back, .poster-media, .poster-gradient { position: absolute; inset: 0; pointer-events: none; }
 .poster-back {
-  inset: var(--media-top) 0 var(--media-bottom);
+  inset: var(--media-top) 0 var(--panel-bottom, var(--media-bottom));
   z-index: -2;
   background-image: var(--poster-image);
   background-position: center;
@@ -182,19 +182,12 @@ h1, h2, h3, p, figure { margin: 0; }
   clip-path: inset(0);
 }
 .poster-media {
-  inset: var(--media-top) 0 var(--media-bottom);
+  inset: var(--media-top) var(--media-side, 0) var(--media-bottom);
   z-index: -1;
   background-color: var(--media-base, #27222f);
   background-image: var(--poster-image, linear-gradient(145deg, #453654, #1c1824));
   background-position: var(--image-position, center);
   background-size: cover;
-}
-.poster.review .poster-media,
-.poster.brand .poster-media {
-  background-color: transparent;
-  background-position: center top;
-  background-repeat: no-repeat;
-  background-size: contain;
 }
 .poster-gradient {
   background: linear-gradient(to bottom, transparent 64%, #0c091440 91%, #0c091461);
@@ -272,7 +265,7 @@ h1, h2, h3, p, figure { margin: 0; }
   content: "";
 }
 .poster-captions {
-  top: var(--caption-y, 78%);
+  top: var(--caption-y);
   translate: 0 -50%;
   color: #fff;
   font-size: var(--caption-font-size, clamp(11px, 7.1cqw, 17px));
@@ -560,6 +553,9 @@ progress::-moz-progress-bar { background: var(--purple); }
 .review-selection { margin-bottom: 6px; color: var(--secondary); overflow-wrap: anywhere; }
 .review-player { position: relative; overflow: hidden; border-radius: 9px; background: #0e0b14; }
 .review-player video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: contain; }
+.review-player:has(.review-portrait:not([hidden])) { width: min(100%, 225px); margin-inline: auto; }
+.review-portrait { display: block; width: 100%; aspect-ratio: 9 / 16; }
+.review-playback { display: block; min-height: 35px; margin: 6px auto 0; }
 .review-overlay { position: absolute; inset: auto 8% max(46px, 13%); color: white; background: #0c0a10d6; padding: 3px 5px; border-radius: 5px; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none; }
 .review-waveform { display: block; width: 100%; height: 44px; margin-block: 6px 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--field); cursor: pointer; }
 .review-seek { display: grid; grid-template-columns: 1fr auto; gap: 3px; margin-top: 5px; color: var(--secondary); font-size: 13px; }

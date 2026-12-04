@@ -1,10 +1,11 @@
+import {captionAnchor} from "./portrait-layout.mjs";
+
 const captionFonts = {
   sans: 'Pretendard, "Noto Sans CJK KR", sans-serif',
   serif: '"Noto Serif KR", "Noto Serif CJK KR", "Batang", serif',
   mono: '"D2Coding", "DejaVu Sans Mono", "Noto Sans CJK KR", monospace',
 };
 const captionSizes = {small: .044, medium: .055, large: .066};
-const captionPositions = {upper: .28, center: .54, lower: .75};
 const FRAME = 1 / 30;
 const clean = text => String(text ?? "").normalize("NFC").replace(/\s+/gu, " ").trim();
 const atMicroseconds = time => Math.round(time * 1_000_000) / 1_000_000;
@@ -268,10 +269,10 @@ export function approveCaptionCues(cues, duration, metrics, originals = []) {
   });
 }
 
-export function drawCaption(ctx, {width, height}, cue, at, style, preset) {
+export function drawCaption(ctx, {width, height}, cue, at, style, preset, layout) {
   const {size,font} = captionFont(width,style);
   const centerX = width * .485;
-  const centerY = height * (captionPositions[style.position] || (preset.layout === "fill" ? .646 : .78125));
+  const centerY = height * captionAnchor(style.position,preset,layout);
   const maxWidth = width * .79;
   ctx.save();
   ctx.font = font;

@@ -172,7 +172,7 @@ h1, h2, h3, p, figure { margin: 0; }
 }
 .poster-back, .poster-media, .poster-gradient { position: absolute; inset: 0; pointer-events: none; }
 .poster-back {
-  inset: var(--media-top) 0 var(--media-bottom);
+  inset: var(--media-top) 0 var(--panel-bottom);
   z-index: -2;
   background-image: var(--poster-image);
   background-position: center;
@@ -182,7 +182,7 @@ h1, h2, h3, p, figure { margin: 0; }
   clip-path: inset(0);
 }
 .poster-media {
-  inset: var(--media-top) 0 var(--media-bottom);
+  inset: var(--media-top) var(--media-side) var(--media-bottom);
   z-index: -1;
   background-color: var(--media-base, #27222f);
   background-image: var(--poster-image, linear-gradient(145deg, #453654, #1c1824));

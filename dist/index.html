@@ -7,8 +7,8 @@
   <meta name="description" content="파일이나 vidIQ에서 받은 YouTube 원본으로 자막을 검토하고 세로형 쇼츠를 만드는 편집 스튜디오.">
   <title>쇼트컷 · 쇼츠 스튜디오</title>
   <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
-  <link rel="stylesheet" href="/styles.css?v=20261204-audio-selection">
-  <script src="/app.js?v=20261204-audio-selection" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261204-caption-position">
+  <script type="module" src="/app.js?v=20261204-caption-position"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -325,7 +325,7 @@
     <header class="caption-review-header">
       <div>
         <h2 id="caption-review-title">제목과 자막 검토</h2>
-        <p class="input-note">원본을 들으며 제목과 자막을 확인한 뒤 MP4를 만드세요.</p>
+        <p class="input-note">완성 영상의 포맷에서 제목과 자막을 확인하세요.</p>
         <p class="review-profile" data-review="caption-profile" hidden></p>
       </div>
       <button type="button" class="icon-button" data-review="close" aria-label="자막 검토 화면 닫기">×</button>
@@ -333,14 +333,16 @@
 
     <fieldset data-review="fields" class="review-fields">
       <div class="review-layout">
-        <section class="review-preview" aria-label="원본 영상과 파형">
+        <section class="review-preview" aria-label="세로 영상 미리보기와 원음 파형">
           <label class="review-clip-label">검토할 클립<select data-review="clip"></select></label>
           <p class="input-note review-time" data-review="clip-time"></p>
           <p class="input-note review-selection" data-review="selection-reason" hidden></p>
           <div class="review-player">
             <video data-review="video" controls playsinline preload="metadata" aria-label="원본 영상"></video>
+            <canvas data-review="portrait" class="review-portrait" role="img" aria-label="제목과 자막을 적용한 세로 영상" hidden></canvas>
             <p class="review-overlay" data-review="overlay" aria-hidden="true" hidden></p>
           </div>
+          <button type="button" class="secondary-button review-playback" data-review="toggle-playback" hidden>재생</button>
           <p class="input-note" data-review="preview-error" hidden></p>
           <canvas data-review="waveform" class="review-waveform" role="img" aria-label="선택 클립 원본 오디오 파형" hidden></canvas>
           <label class="review-seek">
