@@ -498,11 +498,19 @@ progress::-moz-progress-bar { background: var(--purple); }
 .results-heading { align-items: center; margin-bottom: 16px; }
 .results-heading h2 span { margin-left: 2px; color: var(--purple); font-size: 17px; }
 .results-heading p { color: var(--muted); font-size: 14px; margin-top: 5px; }
-.result-history { display: grid; gap: 5px; }
-.result-history:has(.result-history-picker:not([hidden]), [role="status"]:not(:empty)) { margin-bottom: 12px; }
-.result-history-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.result-history { min-width: 0; margin-bottom: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--field); }
+.result-history-header, .result-history-actions, .result-history-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.result-history-header { justify-content: space-between; }
+.result-history-header h3 { margin: 0; font-size: 15px; }
+.result-history-header h3 span { margin-inline-start: 3px; color: var(--purple); font-size: 13px; }
+.result-history-header h3 span:empty { display: none; }
+.result-history-actions { gap: 6px; }
+.result-history-actions .secondary-button { min-height: 38px; padding: 5px 9px; font-size: 13px; }
+.result-history-actions button:disabled { opacity: .55; cursor: default; }
+.result-history-actions a, .result-history-actions button:not(:disabled):last-of-type { border-color: #80629c; }
+.result-history-picker, .result-history > p:not(:empty) { margin-top: 7px; }
 .result-history-picker label { color: var(--secondary); font-size: 13px; font-weight: 700; }
-.result-history-picker select { width: min(100%, 34rem); min-height: 36px; padding: 4px 7px; border: 1px solid #5b4869; border-radius: 6px; background: var(--field); color: var(--text); font: inherit; font-size: 16px; }
+.result-history-picker select { flex: 1 1 16rem; min-width: 0; max-width: 34rem; min-height: 38px; padding: 4px 7px; border: 1px solid #5b4869; border-radius: 6px; background: #21182b; color: var(--text); font: inherit; font-size: 16px; }
 .result-empty { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 91px; padding: 14px; border: 1px dashed #493b56; border-radius: 11px; color: var(--muted); font-size: 14px; text-align: center; }
 .result-empty .icon { color: #b79acc; }
 .result-notice { margin-bottom: 14px; border: 1px solid #5d4836; border-radius: 8px; background: #2d231f; padding: 8px 12px; color: #f1c8ad; font-size: 14px; white-space: pre-line; }

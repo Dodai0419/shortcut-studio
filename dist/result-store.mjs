@@ -13,13 +13,16 @@ function openStorage() {
     };
     request.onblocked = () => {
       blocked = true;
-      reject(new Error("저장소를 열 수 없어요. 이전 버전의 쇼트컷 탭을 닫고 다시 시도해 주세요."));
+      reject(new Error("저장소에 연결하지 못했어요. 저장이 진행 중이면 완료 후 다시 시도해 주세요."));
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
       const database = request.result;
       if (blocked) database.close();
-      else resolve(database);
+      else {
+        database.onversionchange = () => database.close();
+        resolve(database);
+      }
     };
   });
 }
@@ -52,10 +55,17 @@ export async function saveResult(job) {
   const name = typeof job.name === "string" && job.name.trim() ? job.name : "원본 영상";
   const summary = {id, createdAt, name, count:job.clips.length};
   const payload = {...job, id, createdAt, name};
-  await transact([summaryStore, payloadStore], "readwrite", transaction => {
-    transaction.objectStore(payloadStore).put(payload);
-    return transaction.objectStore(summaryStore).put(summary);
-  });
+  try {
+    await transact([summaryStore, payloadStore], "readwrite", transaction => {
+      transaction.objectStore(payloadStore).add(payload);
+      return transaction.objectStore(summaryStore).add(summary);
+    });
+  } catch (error) {
+    if (error?.name !== "ConstraintError") throw error;
+    const existing = await transact(summaryStore, "readonly", transaction => transaction.objectStore(summaryStore).get(id));
+    if (!existing) throw error;
+    return {...existing, alreadySaved: true};
+  }
   return summary;
 }
 

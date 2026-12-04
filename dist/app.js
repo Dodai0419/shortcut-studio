@@ -106,7 +106,8 @@ const view = Object.fromEntries([
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
-  "result-history-picker", "result-history-select", "result-storage-status",
+  "result-history-picker", "result-history-select", "result-history-count", "result-storage-status",
+  "result-backup", "result-backup-download", "result-restore", "result-restore-input",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
@@ -129,11 +130,17 @@ const swatchButtons = new Map();
 const resultUrls = new Set();
 const sessionResults = new Map();
 const historyDate = new Intl.DateTimeFormat("ko-KR", {dateStyle: "short", timeStyle: "short"});
+const lastViewedResultKey = "shortcut.lastViewedResult";
 let savedResults = [];
+let listedResultsKey = "";
+let displayedResult = null;
 let displayedResultId = "";
 let resultRevision = 0;
 let historyRevision = 0;
+let historyReads = 0;
 let restoringResult = false;
+let preparingBackup = false;
+let backupUrl = "";
 let pendingSaves = 0;
 let unloadGuardActive = false;
 let displayedResultWarnings = [];
@@ -774,7 +781,7 @@ function confirmLeavingWork(event) {
 }
 
 function syncUnloadGuard() {
-  const needed = state.busy || pendingSaves > 0;
+  const needed = state.busy || pendingSaves > 0 || sessionResults.size > 0;
   if (needed === unloadGuardActive) return;
   unloadGuardActive = needed;
   if (needed) window.addEventListener("beforeunload", confirmLeavingWork);
@@ -975,6 +982,10 @@ function setStorageStatus(message, showOnOldPage = false) {
 function updateHistoryAvailability() {
   const select = view["result-history-select"];
   if (select) select.disabled = state.busy || restoringResult;
+  const backup = view["result-backup"];
+  if (backup) backup.disabled = !displayedResult?.clips?.length || preparingBackup;
+  const restore = view["result-restore"];
+  if (restore) restore.disabled = state.busy || restoringResult;
 }
 
 function renderResultHistory() {
@@ -986,16 +997,22 @@ function renderResultHistory() {
   }));
   const entries = [...current, ...savedResults.filter(result => !sessionResults.has(result.id))];
   entries.sort((left, right) => right.createdAt - left.createdAt || right.id.localeCompare(left.id));
-  const placeholder = element("option", "", "이전 작업 선택");
-  placeholder.value = "";
-  placeholder.disabled = true;
-  select.replaceChildren(placeholder, ...entries.map(result => {
-    const option = element("option", "", `${result.name} · ${result.count}개 · ${historyDate.format(result.createdAt)}${result.sessionOnly ? " · 현재 탭" : ""}`);
-    option.value = result.id;
-    return option;
-  }));
-  select.value = entries.some(entry => entry.id === displayedResultId) ? displayedResultId : "";
+  const key = JSON.stringify(entries);
+  if (key !== listedResultsKey) {
+    listedResultsKey = key;
+    const placeholder = element("option", "", "저장된 작업 선택");
+    placeholder.value = "";
+    placeholder.disabled = true;
+    select.replaceChildren(placeholder, ...entries.map(result => {
+      const option = element("option", "", `${result.name} · ${result.count}개 · ${historyDate.format(result.createdAt)}${result.sessionOnly ? " · 현재 탭" : ""}`);
+      option.value = result.id;
+      return option;
+    }));
+  }
+  if (!restoringResult) select.value = entries.some(entry => entry.id === displayedResultId) ? displayedResultId : "";
   picker.hidden = !entries.length;
+  const count = view["result-history-count"];
+  if (count) count.textContent = `${entries.length}개`;
   updateHistoryAvailability();
 }
 
@@ -1028,29 +1045,56 @@ async function restoreResult(id) {
   }
 }
 
-async function refreshResultHistory(restoreNewest = false) {
+async function refreshResultHistory(restoreIfEmpty = false, reportError = false) {
   const request = ++historyRevision;
   const revision = resultRevision;
+  historyReads++;
   try {
     const {listResults} = await import("./result-store.mjs");
     const entries = await listResults();
     if (request !== historyRevision) return;
     savedResults = entries;
     renderResultHistory();
-    if (restoreNewest && revision === resultRevision && !state.busy && !view["result-list"].childElementCount && entries.length) {
-      await restoreResult(entries[0].id);
+    if (restoreIfEmpty && revision === resultRevision && !state.busy && !view["result-list"].childElementCount && entries.length) {
+      let lastViewedId;
+      try { lastViewedId = sessionStorage.getItem(lastViewedResultKey); } catch { /* History is still available in IndexedDB. */ }
+      const chosen = entries.find(entry => entry.id === lastViewedId) || entries[0];
+      await restoreResult(chosen.id);
     }
   } catch {
-    if (request === historyRevision && restoreNewest && revision === resultRevision) {
-      setStorageStatus("이 브라우저에서 이전 작업을 확인할 수 없어요.", true);
+    if (request === historyRevision && reportError && revision === resultRevision) {
+      setStorageStatus("이 브라우저의 저장 공간에 연결하지 못했어요. 내려받은 작업 백업이 있다면 열 수 있어요.", true);
     }
+  } finally {
+    historyReads--;
+  }
+}
+
+function refreshVisibleHistory() {
+  if (document.visibilityState === "visible" && !state.busy && !historyReads && !restoringResult) {
+    void refreshResultHistory(true);
+  }
+}
+
+function clearBackupDownload() {
+  if (backupUrl) URL.revokeObjectURL(backupUrl);
+  backupUrl = "";
+  const link = view["result-backup-download"];
+  if (link) {
+    link.removeAttribute("href");
+    link.hidden = true;
   }
 }
 
 function showResults(job) {
   const clips = (job.clips || []).filter((clip) => clip.filename);
   resultRevision++;
+  if (job.id !== displayedResultId) clearBackupDownload();
   displayedResultId = job.id || "";
+  displayedResult = clips.length ? job : null;
+  if (displayedResultId) {
+    try { sessionStorage.setItem(lastViewedResultKey, displayedResultId); } catch { /* IndexedDB still contains the result. */ }
+  }
   displayedResultWarnings = (job.warnings || []).filter((warning) => typeof warning === "string");
   clearResults();
   view["result-list"].append(...clips.map(resultCard));
@@ -1076,25 +1120,88 @@ function showCompletedResult(job) {
     return;
   }
   const result = {...job, clips, name: job.name || "원본 영상", createdAt: Date.now(), id: crypto.randomUUID()};
+  void storeAndShowResult(result);
+}
+
+function storeAndShowResult(result, imported = false) {
   sessionResults.set(result.id, result);
   showResults(result);
   setStorageStatus("완성된 결과를 이 브라우저에 저장하는 중이에요.");
-  void trackFileSave(async () => {
+  return trackFileSave(async () => {
     try {
-      const {saveResult} = await import("./result-store.mjs");
+      const {saveResult, loadResult} = await import("./result-store.mjs");
       const summary = await saveResult(result);
+      if (summary.alreadySaved) {
+        const previous = await loadResult(result.id);
+        if (!previous?.clips?.length) throw new Error("Missing saved result");
+        if (displayedResultId === result.id) showResults(previous);
+      }
       sessionResults.delete(result.id);
-      savedResults = [summary, ...savedResults.filter(item => item.id !== summary.id)];
+      const {alreadySaved, ...entry} = summary;
+      savedResults = [entry, ...savedResults.filter(item => item.id !== summary.id)];
       renderResultHistory();
-      if (displayedResultId === result.id) setStorageStatus("완성된 결과를 이 브라우저에 저장했어요.");
+      if (displayedResultId === result.id) {
+        setStorageStatus(alreadySaved ? "이미 저장된 작업을 열었어요." : imported
+          ? "백업 작업을 이 브라우저에 복원했어요." : "완성된 결과를 이 브라우저에 저장했어요.");
+      }
       void refreshResultHistory();
     } catch (error) {
       const message = error?.name === "QuotaExceededError"
-        ? "브라우저 저장 공간이 부족해요. 현재 탭에서 MP4를 내려받아 보관할 수 있어요."
-        : "이 브라우저에 결과를 저장하지 못했어요. 현재 탭에서 MP4를 내려받을 수 있어요.";
-      setStorageStatus(message, true);
+        ? "브라우저 저장 공간이 부족해요. 지금 이 탭에서 작업 백업이나 MP4를 내려받으세요."
+        : "브라우저에 저장하지 못했어요. 지금 이 탭에서 작업 백업이나 MP4를 내려받으세요.";
+      if (displayedResultId === result.id) setStorageStatus(message, true);
     }
   });
+}
+
+async function prepareResultBackup() {
+  const job = displayedResult;
+  const link = view["result-backup-download"];
+  if (!job?.clips?.length || !link || preparingBackup) return;
+  preparingBackup = true;
+  updateHistoryAvailability();
+  setStorageStatus("MP4와 SRT를 백업 파일로 묶는 중이에요.");
+  try {
+    const archive = await trackFileSave(async () => {
+      const {createResultBackup} = await import("./result-backup.mjs");
+      return createResultBackup(job);
+    });
+    if (displayedResult !== job) return;
+    clearBackupDownload();
+    backupUrl = URL.createObjectURL(archive);
+    link.href = backupUrl;
+    link.download = `쇼트컷-${new Date(job.createdAt).toISOString().slice(0, 10)}-${job.id.slice(-8)}.shortcut`;
+    link.hidden = false;
+    setStorageStatus("백업 파일을 내려받아 보관하세요.");
+    link.focus();
+  } catch (error) {
+    if (displayedResult === job) setStorageStatus(error?.message || "백업 파일을 만들지 못했어요.");
+  } finally {
+    preparingBackup = false;
+    updateHistoryAvailability();
+  }
+}
+
+async function openResultBackup(file) {
+  if (!file || state.busy || restoringResult) return;
+  const revision = resultRevision;
+  restoringResult = true;
+  updateHistoryAvailability();
+  setStorageStatus("백업 파일을 확인하는 중이에요.");
+  try {
+    const {readResultBackup} = await import("./result-backup.mjs");
+    const job = await readResultBackup(file);
+    if (revision !== resultRevision || state.busy) {
+      setStorageStatus("편집을 마친 뒤 백업 파일을 다시 선택해 주세요.");
+      return;
+    }
+    await storeAndShowResult(sessionResults.get(job.id) || job, true);
+  } catch (error) {
+    setStorageStatus(error?.message || "백업 파일을 열지 못했어요.");
+  } finally {
+    restoringResult = false;
+    renderResultHistory();
+  }
 }
 
 function showNoNewResults(job) {
@@ -1334,6 +1441,13 @@ for (const field of durationInputs) {
 view["settings-form"].addEventListener("submit", submitJob);
 view["restore-review"].addEventListener("click", restoreSavedDraft);
 view["result-history-select"]?.addEventListener("change", event => { void restoreResult(event.target.value); });
+view["result-backup"]?.addEventListener("click", prepareResultBackup);
+view["result-restore"]?.addEventListener("click", () => view["result-restore-input"].click());
+view["result-restore-input"]?.addEventListener("change", ({target}) => {
+  const file = target.files?.[0];
+  target.value = "";
+  void openResultBackup(file);
+});
 view.captions.addEventListener("change", updateCount);
 view["show-headline"].addEventListener("change", updateFormats);
 view["video-headline"].addEventListener("input", updateFormats);
@@ -1352,4 +1466,10 @@ view.guide.addEventListener("click", (event) => {
 window.addEventListener("hashchange", syncNav);
 syncNav();
 setSourceMode(state.sourceMode);
-void refreshResultHistory(true);
+window.addEventListener("pageshow", refreshVisibleHistory);
+window.addEventListener("focus", refreshVisibleHistory);
+document.addEventListener("visibilitychange", refreshVisibleHistory);
+// Older open tabs can finish a render without notifying this version. Read only
+// lightweight summaries so those jobs appear without reloading either tab.
+window.setInterval(refreshVisibleHistory, 8000);
+void refreshResultHistory(true, true);
