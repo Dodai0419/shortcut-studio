@@ -1,4 +1,6 @@
-import { approveCaptionCues, captionMeasurer } from "./caption-layout.mjs";
+import * as captionLayout from "./caption-layout.mjs";
+
+const {approveCaptionCues, captionMeasurer, splitKoreanCaptionLines, preferredCaptionBreak} = captionLayout;
 
 const TIME_EPSILON = 0.000001;
 const FRAME_SECONDS = 1 / 30;
@@ -174,6 +176,11 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   };
   // An open tab can load this module after the site is updated, with the older dialog still in place.
   const hasSyncControls = Object.values(sync).every(Boolean);
+  const headline = {
+    panel:ui["headline-panel"], input:ui["headline-input"], mode:ui["headline-mode"],
+    evidence:ui["headline-evidence"], source:ui["headline-source"], listen:ui["headline-listen"],
+  };
+  const hasHeadlineControls = Object.values(headline).every(Boolean);
   const videoUrl = URL.createObjectURL(file);
   const videoStart = Number.isFinite(draft.source?.videoStart) ? draft.source.videoStart : 0;
   const metrics = captionMeasurer(draft.settings?.width || 720, draft.settings?.captionStyle || {});
@@ -186,6 +193,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   let rechecking = null;
   let revision = 0;
   let rows = [];
+  let overlayText = null;
   const syncUndo = new WeakMap();
   const recheckMessages = new WeakMap();
   const canRecheck = typeof onRecheck === "function" && Array.isArray(draft.settings?.glossary) && draft.settings.glossary.length > 0;
@@ -223,7 +231,10 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   function showCaption(time) {
     const active = current().cues.find(cue => time >= cue.start && time < cue.end && cue.text.trim());
     const text = active?.text ?? "";
-    if (ui.overlay.textContent !== text) ui.overlay.textContent = text;
+    if (text !== overlayText) {
+      overlayText = text;
+      ui.overlay.textContent = text && splitKoreanCaptionLines ? splitKoreanCaptionLines(text, metrics).join("\n") : text;
+    }
     ui.overlay.hidden = !text;
   }
 
@@ -300,6 +311,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       sync.undo.hidden = !syncUndo.has(clip);
       sync.undo.disabled = syncBusy;
     }
+    if (hasHeadlineControls) headline.listen.disabled = ui.video.readyState === 0 || finalizing;
     ui.approve.checked = Boolean(clip.reviewed);
     ui.approve.disabled = Boolean(issues.size) || finalizing || importing;
     ui["approve-label"].textContent = clip.cues.length ? "이 클립의 자막을 확인했어요." : "이 클립을 자막 없이 내보내는 데 동의해요.";
@@ -316,11 +328,50 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     clip.allowEmpty = false;
   }
 
-  function noteChange(clip = current()) {
+  function noteDraftChange() {
     revision += 1;
+    ui["storage-status"].textContent = "";
+  }
+
+  function noteChange(clip = current()) {
+    noteDraftChange();
     syncUndo.delete(clip);
     if (clip === current()) syncStatus("");
-    ui["storage-status"].textContent = "";
+  }
+
+  function headlineModeLabel(clip) {
+    if (clip.headlineMode === "automatic") return clip.title ? "자동 제안" : "자동 제안 없음";
+    if (clip.headlineMode === "manual" && clip.title) return "직접 입력";
+    return clip.headlineMode === "none" || clip.headlineMode === "manual" ? "제목 없음" : "";
+  }
+
+  function showHeadlineMode(clip) {
+    const label = headlineModeLabel(clip);
+    headline.mode.textContent = label;
+    headline.mode.hidden = !label;
+  }
+
+  function renderHeadline(clip) {
+    if (!hasHeadlineControls) return;
+    headline.panel.hidden = clip.headlineMode === "disabled" || draft.settings?.showHeadline === false;
+    headline.input.value = clip.title || "";
+    showHeadlineMode(clip);
+    const evidence = clip.headlineEvidence;
+    const text = typeof evidence?.text === "string" ? evidence.text.trim() : "";
+    headline.source.textContent = text;
+    headline.evidence.hidden = !text;
+    headline.listen.hidden = !text || !validCueTime(evidence, clipDuration(clip));
+  }
+
+  function editHeadline() {
+    const clip = current();
+    const title = headline.input.value.trim();
+    if (title === (clip.title || "")) return;
+    clip.title = title;
+    clip.headlineMode = "manual";
+    ui.clip.options[index].textContent = `${index + 1}. ${title || "쇼츠"}`;
+    showHeadlineMode(clip);
+    noteDraftChange();
   }
 
   function syncStatus(message, error = false) {
@@ -397,8 +448,11 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       notifyError("두 단어 이상 있는 자막을 단어 사이에서 나눌 수 있어요.");
       return;
     }
-    const target = caret > 0 && caret < cue.text.length ? caret : cue.text.length / 2;
-    const split = breaks.reduce((nearest, match) => Math.abs(match.index - target) < Math.abs(nearest.index - target) ? match : nearest);
+    const hasCaret = caret > 0 && caret < cue.text.length;
+    const target = hasCaret ? caret : cue.text.length / 2;
+    const preferred = hasCaret ? -1 : (preferredCaptionBreak?.(cue.text, metrics) ?? -1);
+    const split = breaks.find(match => match.index <= preferred && preferred <= match.index + match[0].length)
+      || breaks.reduce((nearest, match) => Math.abs(match.index - target) < Math.abs(nearest.index - target) ? match : nearest);
     const left = cue.text.slice(0, split.index).trim();
     const right = cue.text.slice(split.index + split[0].length).trim();
     const leftWords = left.split(/\s+/u).length;
@@ -716,6 +770,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui["caption-profile"].hidden = !profileLabel;
     ui["clip-time"].textContent = `원본 ${timeCode(clip.start)} – ${timeCode(clip.end)}`;
     ui.seek.max = clipDuration(clip);
+    renderHeadline(clip);
     seekTo(0);
     notifyError("");
     syncStatus("");
@@ -742,8 +797,10 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   }
 
   function saveSrt() {
-    if (cueIssues(current(), metrics).size || !current().cues.length) return;
-    const blob = new Blob(["\ufeff", writeSrt(current().cues)], {type: "application/x-subrip;charset=utf-8"});
+    const clip = current();
+    if (cueIssues(clip, metrics).size || !clip.cues.length) return;
+    const cues = approveCaptionCues(clip.cues, clipDuration(clip), metrics);
+    const blob = new Blob(["\ufeff", writeSrt(cues)], {type: "application/x-subrip;charset=utf-8"});
     const url = URL.createObjectURL(blob);
     const link = makeElement("a");
     link.href = url;
@@ -838,6 +895,13 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   });
   on(dialog, "cancel", event => { if (finalizing) event.preventDefault(); });
   on(ui.add, "click", addCue);
+  if (hasHeadlineControls) {
+    on(headline.input, "input", editHeadline);
+    on(headline.listen, "click", () => {
+      const evidence = current().headlineEvidence;
+      if (evidence) void replay(evidence);
+    });
+  }
   if (hasSyncControls) {
     sync.step.value = "0.1";
     sync.step.removeAttribute("aria-invalid");

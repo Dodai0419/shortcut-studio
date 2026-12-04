@@ -21,19 +21,119 @@ export function captionMeasurer(width, style) {
   return {width:width * .79, measure:text => context.measureText(text).width};
 }
 
-function rowsOf(tokens, metrics) {
-  const rows = [];
-  let current = [];
-  for (const token of tokens) {
-    const expanded = [...current, token];
-    if (current.length && metrics.measure(expanded.join(" ")) > metrics.width) {
-      rows.push(current);
-      current = [];
+const particle = /^(?:은|는|이|가|을|를|와|과|의|에|에서|에게|께서|부터|까지|밖에|만|도|처럼|으로|로)$/u;
+const dependentNoun = /^(?:수|것|데|바|지|줄|만큼|뿐|듯|체|채|탓|리|셈|법|터)(?:이|가|은|는|을|를|도|만|에|인지|처럼|으로|로)?$/u;
+const quantity = /^(?:[+−-]?\d+(?:[.,:/~–-]\d+)*(?:[백천만억조]\d*)*|[영공일이삼사오육칠팔구십백천만억조]+|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|첫|둘|셋|넷)$/u;
+const unit = /^(?:퍼센트|킬로그램|킬로미터|센티미터|밀리미터|번째|개월|시간|분기|배럴|제곱미터|억|만|천|백|원|달러|유로|명|개|건|번|회|인|점|쪽|장|권|톤|분|초|시|일|년|월|주|달|살|세|배|도|층|호|mL|Hz|MB|GB|TB|kg|km|cm|mm|mg|ms|ml|g|m|s|%|‰|℃|°C)(?:은|는|이|가|을|를|에|에서|으로|부터|까지|씩|이다|입니다|이었어요|이었습니다|이에요|예요|이고|이며)?$/u;
+const opener = /^(?:그리고|그래서|그러나|그런데|하지만|따라서|만약|만약에|그렇지만|반면에|그러니까|다만|즉|또한)$/u;
+const nominalModifier = /^(?:모든|어떤|그런|이런|저런|같은|다른|해당|전체|일부|기본|추가|별도|다음|지난|신규|필수|총|각|첫|몇|새|헌)$/u;
+const punctuationBefore = /^[\p{Pe}\p{Pf},.;:!?、。·…%‰]/u;
+const punctuationAfter = /[\p{Ps}\p{Pi}]$/u;
+
+function boundaryPenalty(tokens, index) {
+  const before = tokens[index - 1];
+  const after = tokens[index];
+  if (punctuationBefore.test(after) || punctuationAfter.test(before)) return 14;
+  const left = before.replace(/[\p{P}]+$/u, "");
+  const right = after.replace(/[\p{P}]+$/u, "") || after;
+  if (/[\p{L}\p{N}]$/u.test(left) && (particle.test(right) || dependentNoun.test(right))) return 9;
+  if (quantity.test(left) && unit.test(right)) return 12;
+  if (/^(?:수|것|줄|듯|리)$/u.test(left) && /^(?:있|없|같|알|모르|밖에)/u.test(right)) return 9;
+  if (/^(?:안|못)$/u.test(left) && /^[가-힣]/u.test(right)) return 9;
+  if (opener.test(left)) return 7;
+  if (/[.!?。！？…][\p{Pe}\p{Pf}'"]*$/u.test(before)) return -2.5;
+  if (/[,;:，；：]$/u.test(before) || opener.test(right)) return -1.8;
+  if (nominalModifier.test(left) && /[\p{L}\p{N}]/u.test(right)) return 5;
+  if (/^(?:풀이|작업|대기|녹화|재생|처리|준비)$/u.test(left) && /^시간(?:은|는|이|가|을|를|도|만)?$/u.test(right)) return 5;
+  if (/(?:다면|라면|으면|하면|되면|꾸면|주면|보면|르면|는데|아서|어서|해서|지만|므로|이며|이고|으며|하고|쓰고|읽고|말고|습니다|어요|세요|죠)$/u.test(left)) return -1.25;
+  return 0;
+}
+
+function lineChoices(tokens, metrics) {
+  return tokens.map((_, start) => {
+    const rows = [];
+    for (let end = start + 1; end <= tokens.length; end++) {
+      const width = metrics.measure(tokens.slice(start, end).join(" "));
+      if (width > metrics.width && rows.length) break;
+      rows.push({end, width});
+      if (width > metrics.width) break;
     }
-    current.push(token);
+    return rows;
+  });
+}
+
+function pageLayout(tokens, metrics, boundaryTimes = [], words = []) {
+  const size = tokens.length;
+  const choices = lineChoices(tokens, metrics);
+  const penalty = tokens.map((_, index) => index ? boundaryPenalty(tokens, index) : 0);
+  const costs = Array(size + 1).fill(Infinity);
+  const layout = Array(size);
+  costs[size] = 0;
+  for (let start = size - 1; start >= 0; start--) {
+    const singleLineEnd = choices[start].at(-1).end;
+    const consider = (first, second) => {
+      const end = second?.end ?? first.end;
+      const seconds = boundaryTimes[end] - boundaryTimes[start];
+      const gap = words[end] ? Math.max(0, words[end].start - words[end - 1].end) : 0;
+      const width = metrics.width || 1;
+      const gapReward = Math.min(3, gap * 10);
+      const pageBreak = end < size ? penalty[end] - gapReward : 0;
+      const lineBreak = second ? penalty[first.end] * .8 : 0;
+      const shape = second ? (Math.abs(first.width - second.width) + Math.max(0, first.width - second.width) * .35) / width : 0;
+      const shortLine = second && Math.min(first.width, second.width) < width * .27 ? 1.4 : 0;
+      const shortPage = end - start === 1 && size > 1 ? 2 : 0;
+      const timing = Number.isFinite(seconds)
+        ? Math.max(0, .85 - seconds) * 5 + Math.max(0, seconds - 4.5) ** 2 * .45 + (seconds < FRAME ? 15 : 0)
+        : 0;
+      const cost = (boundaryTimes.length ? 7 : 40) + pageBreak + lineBreak + shape + shortLine + shortPage + timing + costs[end];
+      if (cost < costs[start]) {
+        costs[start] = cost;
+        layout[start] = {middle: second ? first.end : end, end};
+      }
+    };
+    for (const first of choices[start]) {
+      consider(first);
+      if (first.end === size) continue;
+      for (const second of choices[first.end]) {
+        if (second.end > singleLineEnd) consider(first, second);
+      }
+    }
   }
-  if (current.length) rows.push(current);
-  return rows;
+  const pages = [];
+  for (let start = 0; start < size;) {
+    const {middle, end} = layout[start];
+    const rows = [tokens.slice(start, middle)];
+    if (middle < end) rows.push(tokens.slice(middle, end));
+    pages.push({start, end, rows});
+    start = end;
+  }
+  return pages;
+}
+
+/** Wrap by measured width without changing or hyphenating an existing word. */
+export function splitKoreanCaptionLines(text, metrics) {
+  return String(text ?? "").split(/\r\n?|\n/u).map(clean).filter(Boolean).flatMap(line =>
+    pageLayout(line.split(" "), metrics).flatMap(page => page.rows.map(row => row.join(" "))));
+}
+
+/** Select a word boundary in the original textarea's UTF-16 coordinates. */
+export function preferredCaptionBreak(text, metrics) {
+  if (typeof text !== "string") return -1;
+  const matches = [...text.matchAll(/\S+/gu)];
+  const tokens = matches.map(match => match[0]);
+  let bestIndex = -1;
+  let bestCost = Infinity;
+  for (let index = 1; index < matches.length; index++) {
+    const at = matches[index].index;
+    const before = metrics.measure(clean(text.slice(0, at)));
+    const after = metrics.measure(clean(text.slice(at)));
+    const cost = Math.abs(before - after) / Math.max(1, metrics.width) * 2 + boundaryPenalty(tokens, index);
+    if (cost < bestCost) {
+      bestCost = cost;
+      bestIndex = at;
+    }
+  }
+  return bestIndex;
 }
 
 function matchingTimes(tokens, words, start, end) {
@@ -80,43 +180,44 @@ export function captionPhrases(cues, duration, metrics) {
         last.words = [];
         last.flags = [...new Set([...last.flags, ...(cue.flags || []), "겹치는 발화 확인"])];
       }
-    } else prepared.push({start,end,text,words:cue.words || [],flags:cue.flags || []});
+      continue;
+    }
+    const tokens = text.split(" ");
+    if (last && start - last.end <= .22 && end - last.start <= 8 &&
+        boundaryPenalty([last.text.split(" ").at(-1), tokens[0]], 1) >= 7) {
+      const previousWords = matchingTimes(last.text.split(" "), last.words, last.start, last.end);
+      const nextWords = matchingTimes(tokens, cue.words, start, end);
+      if (Boolean(previousWords.length) === Boolean(nextWords.length)) {
+        last.text += ` ${text}`;
+        last.end = end;
+        last.words = [...previousWords, ...nextWords];
+        last.flags = [...new Set([...last.flags, ...(cue.flags || [])])];
+        continue;
+      }
+    }
+    prepared.push({start,end,text,words:cue.words || [],flags:cue.flags || []});
   }
   const result = [];
   for (const cue of prepared) {
     const tokens = cue.text.split(" ");
     const allWords = matchingTimes(tokens, cue.words, cue.start, cue.end);
-    const lines = rowsOf(tokens, metrics);
-    const groups = [];
-    for (let index = 0; index < lines.length; index += 2) groups.push(lines.slice(index, index + 2));
-    if (groups.length > 1) {
-      const last = groups.at(-1);
-      const preceding = groups.at(-2);
-      if (last.flat().length === 1 && preceding.length === 2 && preceding[1].length > 1) {
-        const proposed = [preceding[1].at(-1), ...last[0]];
-        if (metrics.measure(proposed.join(" ")) <= metrics.width) last[0] = [preceding[1].pop(), ...last[0]];
-      }
-    }
-    const weights = groups.map(lines => tokenWeight(lines.flat().join(" ")));
-    const sum = weights.reduce((total, weight) => total + weight, 0);
+    const charCount = tokenWeight(cue.text) + 1;
     let elapsed = 0;
-    let wordIndex = 0;
-    for (const [index, lines] of groups.entries()) {
-      const length = lines.flat().length;
-      const words = allWords.slice(wordIndex, wordIndex + length);
-      const start = index === 0 ? cue.start : words[0]?.start ?? (cue.start + (cue.end - cue.start) * elapsed / sum);
-      elapsed += weights[index];
-      wordIndex += length;
-      const end = index === groups.length - 1 ? cue.end : allWords[wordIndex]?.start ?? (cue.start + (cue.end - cue.start) * elapsed / sum);
-      if (index > 0 && end - start < FRAME && result.length) {
-        const last = result.at(-1);
-        last.text += ` ${lines.flat().join(" ")}`;
-        last.end = atMicroseconds(end);
-        last.words.push(...words);
-        last.flags = [...last.flags,"자막 줄 나누기 필요"];
-        continue;
+    const times = tokens.map((token, index) => {
+      const time = index === 0 ? cue.start : allWords[index]?.start ?? (cue.start + (cue.end - cue.start) * elapsed / charCount);
+      elapsed += tokenWeight(token) + 1;
+      return time;
+    });
+    times.push(cue.end);
+    for (const page of pageLayout(tokens, metrics, times, allWords)) {
+      const words = allWords.slice(page.start, page.end);
+      const start = times[page.start];
+      let end = times[page.end];
+      const spokenEnd = words.at(-1)?.end;
+      if (page.end < tokens.length && end - spokenEnd > .35) {
+        end = Math.min(end, Math.max(start + .85, spokenEnd + .18));
       }
-      const text = lines.map(row => row.join(" ")).join("\n");
+      const text = page.rows.map(row => row.join(" ")).join("\n");
       result.push({start:atMicroseconds(start),end:atMicroseconds(end),text,words,
         timing:words.length ? "aligned" : "estimated",flags:[...cue.flags]});
     }
@@ -125,14 +226,13 @@ export function captionPhrases(cues, duration, metrics) {
   for (const cue of result) {
     const previous = joined.at(-1);
     if (previous && (cue.end - cue.start < .9 || previous.end - previous.start < .9) &&
-        cue.start - previous.end <= .28 && cue.end - previous.start <= 3.8) {
-      const lines = rowsOf(clean(`${previous.text} ${cue.text}`).split(" "), metrics);
+        cue.start - previous.end <= .28 && cue.end - previous.start <= 3.8 &&
+        Boolean(previous.words.length) === Boolean(cue.words.length)) {
+      const lines = splitKoreanCaptionLines(clean(`${previous.text} ${cue.text}`), metrics);
       if (lines.length <= 2) {
-        previous.text = lines.map(row => row.join(" ")).join("\n");
+        previous.text = lines.join("\n");
         previous.end = cue.end;
-        const timed = previous.words.length && cue.words.length;
-        previous.words = timed ? [...previous.words,...cue.words] : [];
-        previous.timing = timed ? "aligned" : "estimated";
+        previous.words = [...previous.words,...cue.words];
         previous.flags = [...new Set([...previous.flags,...cue.flags])];
         continue;
       }
@@ -154,15 +254,17 @@ export function approveCaptionCues(cues, duration, metrics, originals = []) {
     }
     if (!text) throw new Error(`자막 ${index + 1}의 문구를 입력하거나 항목을 삭제해 주세요.`);
     const tokens = text.split(" ");
-    const rows = rowsOf(tokens,metrics);
-    if (rows.length > 2 || tokens.some(token => metrics.measure(token) > metrics.width * 1.25)) {
+    const explicit = String(cue.text).split(/\r\n?|\n/u).map(clean).filter(Boolean);
+    const fits = line => metrics.measure(line) <= metrics.width * (line.includes(" ") ? 1 : 1.25);
+    const lines = explicit.length === 2 && explicit.every(fits) ? explicit : splitKoreanCaptionLines(text, metrics);
+    if (lines.length > 2 || !lines.every(fits)) {
       throw new Error(`자막 ${index + 1}이 두 줄을 넘습니다. 문구를 줄이지 말고 ‘자막 나누기’를 사용해 주세요.`);
     }
     const original = originalCues.get(cue.id);
     const unchanged = original && clean(original.text) === text && original.start === start && original.end === end;
     const words = unchanged ? matchingTimes(tokens,original.words,start,end) : [];
     previous = end;
-    return {start,end,text:rows.map(row => row.join(" ")).join("\n"),rows,words};
+    return {start,end,text:lines.join("\n"),rows:lines.map(line => line.split(" ")),words};
   });
 }
 
@@ -207,14 +309,4 @@ export function drawCaption(ctx, {width, height}, cue, at, style, preset) {
     ctx.restore();
   }
   ctx.restore();
-}
-
-export function spokenHeadline(cues, fallback) {
-  const sentences = cues.flatMap(({text}) => text.split(/(?<=[.!?。！？])\s+/u));
-  for (const sentence of sentences) {
-    const phrase = sentence.replace(/^(?:그런데|그래서|그러니까|그리고|자|이제|음|어)[,，]?\s+/u, "")
-      .replace(/[.。]+$/u, "").trim();
-    if (phrase.length >= 10 && phrase.length <= 44) return phrase;
-  }
-  return fallback;
 }

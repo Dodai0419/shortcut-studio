@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from html import unescape
 import json
@@ -497,6 +498,15 @@ _BOUND_START = re.compile(r"^(?:이|가|은|는|을|를|에|의|와|과|도|만|
 _CONNECTIVE_END = re.compile(r"(?:지만|다면|는데|이자|어서|했고|하고|다는|라고|이라서|라며)$")
 _CONDITION_END = re.compile(r"(?:다면|라면|으면|되면|으면요)[,，]?$")
 _CONDITION_OPEN = re.compile(r"^(?:만약에?|가령|예컨대)[,，]?$")
+_MODIFIER = re.compile(
+    r"^(?:이|그|저|이런|그런|저런|어떤|모든|다른|다음|첫|새|가장|아주|매우|꼭|한|두|세|네|몇|각|큰|작은|많은|적은|빠른|느린|쉬운|어려운)$"
+    r"|(?:적인|하던|했던|하는|되는|있는|없는|같은|높은|낮은|중요한|필요한|사용한|선택한)$"
+)
+_DEPENDENT_WORD = re.compile(r"^(?:것|수|데|때|때문|듯|만큼|대로|뿐|채|중|번|명|개|원|초|분|시간|년|개월|퍼센트)(?:이|가|은|는|을|를|도|에|의|만|까지)?[.,!?]?$", re.I)
+_NUMBER = re.compile(r"[0-9][0-9,.:]*$")
+_UNIT = re.compile(r"^(?:%|％|kg|km|cm|mm|m|GB|MB|fps|원|초|분|시간|일|주|개월|년|명|개|회|배|퍼센트)(?:이|가|은|는|을|를|도|에|의|만|까지)?[.,!?]?$", re.I)
+_CLOSING_PUNCTUATION = tuple(",.;:!?，。！？、)]}”’」』")
+_OPENING_PUNCTUATION = tuple("([{“‘「『")
 
 
 def _caption_text(words):
@@ -505,6 +515,22 @@ def _caption_text(words):
 
 def _caption_width(words):
     return _cell_width(_caption_text(words))
+
+
+def _phrase_break_cost(left, right):
+    """Keep dependent Korean words and the words they modify on the same side."""
+    if (right.join_left or _BOUND_START.fullmatch(right.text) or right.text.startswith(_CLOSING_PUNCTUATION)
+            or left.text.endswith(_OPENING_PUNCTUATION)):
+        return 8.0
+    if _NUMBER.search(left.text) and _UNIT.fullmatch(right.text):
+        return 7.0
+    if _SENTENCE_END.search(left.text):
+        return -2.5
+    if _MODIFIER.search(left.text) or _DEPENDENT_WORD.fullmatch(right.text):
+        return 4.0
+    if left.text.endswith((",", "，", ";", "；")) or _CONDITION_END.search(left.text):
+        return -1.5
+    return 0.0
 
 
 def _caption_rows(words, columns, *, allow_scale=False):
@@ -518,8 +544,12 @@ def _caption_rows(words, columns, *, allow_scale=False):
         right = total - width - (not words[index].join_left)
         overflow = max(0, width - columns) + max(0, right - columns)
         if not overflow or allow_scale:
-            awkward = 7 * words[index].join_left + 5 * bool(_BOUND_START.fullmatch(words[index].text))
-            choices.append((overflow, abs(width - right) + awkward, index))
+            next_word = words[index]
+            pause = next_word.start - word.end if next_word.start is not None and word.end is not None else 0
+            balance = 0.24 * abs(width - right)
+            orphan = 2.5 if min(width, right) < 7 else 0
+            choices.append((overflow, balance + orphan + _phrase_break_cost(word, next_word)
+                            - 4 * min(max(pause, 0), 0.35), index))
     if not choices:
         return None
     _, _, index = min(choices)
@@ -545,7 +575,7 @@ def _timed_caption_groups(words, columns):
             short = max(0, _CAPTION_MIN_HOLD - hold)
             awkward = 0.0
             if stop < len(words):
-                awkward = (0.6 * bool(_BOUND_START.fullmatch(words[stop].text))
+                awkward = (0.17 * _phrase_break_cost(last, words[stop])
                            + 1.25 * any(_CONDITION_END.search(word.text) for word in words[stop:stop + 2])
                            + 1.25 * bool(_CONDITION_OPEN.fullmatch(last.text))
                            + 0.25 * bool(_CONNECTIVE_END.search(last.text) and not _CONDITION_END.search(last.text)))
@@ -744,18 +774,81 @@ def _review_cues(cues, *, glossary=None):
     return drafts
 
 
+_TITLE_COLUMNS = 22
+_TITLE_GREETING = re.compile(r"^(?:안녕하세요|반갑습니다|여러분\s+안녕|오늘도\s+시청|시청해\s+주셔서|구독과\s+좋아요|hello|hi\s+everyone|welcome|thanks\s+for\s+watching)\b", re.I)
+_TITLE_FILLER = re.compile(r"^(?:여러분|그러니까|아무튼|어쨌든|그게|이게|그거|이거|그렇죠|물론|음|어|자|네|well|um|uh|okay)\b", re.I)
+_TITLE_SENTENCE = re.compile(
+    r"(?<=[.!?。！？…])\s+|(?<=[.!?。！？…][”’\"'」』])\s+"
+    r"|(?<=(?:입니다|습니다|습니까|했어요|됐어요|되나요|잖아요|있어요|없어요))\s+"
+)
+_TITLE_CLAUSE = re.compile(r"\s*[,;，；]\s+")
+_TITLE_ENDING = re.compile(r"(?:니다|니까|겠죠|어요|아요|지요|된다|한다|있다|없다|했다|이다|세요|[!?！？])$")
+_TITLE_INSIGHT = re.compile(r"비밀|핵심|원인|실수|단\s*하나|왜\s|\b(?:why|mistake|secret)\b", re.I)
+_TITLE_WORD = re.compile(r"[가-힣]{2,}|[A-Za-z]{3,}|\d+(?:[.,]\d+)*")
+_TITLE_TOPIC_IGNORE = frozenset("안녕하세요 여러분 오늘 이제 그러니까 그리고 정말 가장 먼저 바로 있습니다 합니다 그래서 때문 때문에 이런 저런 그런 이것 그것 the this that with what when from have just your they will like".split())
+
+
+def _title_topics(text):
+    return {word for token in _TITLE_WORD.findall(text.lower())
+            if (word := re.sub(r"(?<=[가-힣]{2})(?:은|는|이|가|을|를|의|도|만|에서|으로|까지|부터)$", "", token))
+            not in _TITLE_TOPIC_IGNORE}
+
+
+def _short_title(text):
+    best = ""
+    for match in re.finditer(r"\S+", text):
+        prefix = text[:match.end()].rstrip(" ,.;:，、") + "…"
+        if len(_wrap(prefix, _TITLE_COLUMNS)) > 2:
+            break
+        best = prefix
+    if best:
+        return best
+    for end in range(1, len(text) + 1):
+        prefix = text[:end] + "…"
+        if len(_wrap(prefix, _TITLE_COLUMNS)) > 2:
+            return text[:end - 1] + "…"
+    return text
+
+
 def _video_title(segments, start, end, label, index):
-    complete = [text for left, right, text, _ in segments if left >= start - 0.12 and right <= end + 0.08]
-    openings = [text for left, _, text, _ in segments if start - 0.12 <= left < end]
-    for text in complete or openings:
-        cleaned = re.sub(r"^[\s.,!?\-]+", "", text).rstrip(" .。")
-        if _cell_width(cleaned) < 7:
+    """Rank verbatim phrases across the selected clip using only in-clip speech."""
+    spoken = []
+    for left, right, text, words in segments:
+        if right <= start or left >= end:
             continue
-        lines = _wrap(cleaned, 22)
-        if len(lines) > 2:
-            return " ".join(lines[:2]).rstrip(" ,.;:，、") + "…"
-        return cleaned
-    return f"{label} 하이라이트 {index:02d}"
+        if left < start or right > end:
+            inside = [word for word in words if word.timing != "estimated" and word.start is not None
+                      and word.start >= start and word.end is not None and word.end <= end]
+            text = _caption_text(inside)
+        for phrase in _TITLE_SENTENCE.split(text):
+            phrase = phrase.strip(" .。,:;，；-–—")
+            if _cell_width(phrase) >= 7 and _TITLE_WORD.search(phrase):
+                spoken.append(phrase)
+    topics_by_phrase = [_title_topics(phrase) for phrase in spoken]
+    support = Counter(term for topics in topics_by_phrase for term in topics)
+    candidates = []
+    for phrase, topics in zip(spoken, topics_by_phrase):
+        for excerpt in dict.fromkeys((phrase, *_TITLE_CLAUSE.split(phrase))):
+            excerpt = excerpt.strip(" .。,:;，；-–—")
+            excerpt_topics = _title_topics(excerpt)
+            width = _cell_width(excerpt)
+            if width < 10 or not excerpt_topics:
+                continue
+            fits = len(_wrap(excerpt, _TITLE_COLUMNS)) <= 2
+            repeated = sum(min(2, support[term] - (term in topics)) for term in excerpt_topics)
+            score = (1.3 * bool(_TITLE_INSIGHT.search(excerpt)) + 0.65 * bool(_HOOK.search(excerpt))
+                     + 2.2 * bool(re.search(r"\d", excerpt)) + 1.6 * bool(_TITLE_ENDING.search(excerpt))
+                     + 0.75 * min(5, repeated)
+                     + 0.35 * min(6, len(excerpt_topics)) + 1.8 * fits - 1.5 * (excerpt != phrase)
+                     - 8 * bool(_TITLE_GREETING.search(excerpt)) - 3.5 * bool(_TITLE_FILLER.search(excerpt))
+                     - 2.6 * bool(_DEPENDENT_OPENING.search(excerpt)) - 2.2 * bool(_CONNECTIVE_END.search(excerpt))
+                     - 0.10 * max(0, 19 - width)
+                     - 0.075 * max(0, width - 2 * _TITLE_COLUMNS))
+            candidates.append((score, excerpt, fits))
+    if not candidates:
+        return f"{label} 하이라이트 {index:02d}"
+    _, excerpt, fits = max(candidates, key=lambda item: item[0])
+    return excerpt if fits else _short_title(excerpt)
 
 
 def _ass_color(hex_color):
@@ -838,7 +931,7 @@ def _write_ass(path, cues, headline, length, preset, settings, font_size, column
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if headline:
-        lines = _wrap(headline, 22)
+        lines = _wrap(headline, _TITLE_COLUMNS)
         title = _ass_text("\n".join(lines[:2])) + ("…" if len(lines) > 2 else "")
         if r"\N" in title:
             title = title.replace(r"\N", rf"\N{{\c{accent}}}", 1)

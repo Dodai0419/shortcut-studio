@@ -2,7 +2,8 @@ import {
   ALL_FORMATS, AudioBufferSink, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
   EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, canEncodeAudio, canEncodeVideo,
 } from "./mediabunny.min.mjs";
-import {approveCaptionCues, captionMeasurer, captionPhrases, drawCaption, spokenHeadline} from "./caption-layout.mjs";
+import {approveCaptionCues, captionMeasurer, captionPhrases, drawCaption, splitKoreanCaptionLines} from "./caption-layout.mjs";
+import {selectClipHeadline} from "./clip-headline.mjs";
 
 const formats = {
   lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
@@ -64,12 +65,32 @@ function fit(ctx, frame, x, y, width, height, mode) {
   ctx.drawImage(frame, x + (width - drawW) / 2, imageTop, drawW, drawH);
 }
 
+function headlineMetrics(ctx, width, scale = 1) {
+  const size = Math.round(82 * width / 1080 * scale);
+  const font = `800 ${size}px Pretendard, "Noto Sans CJK KR", sans-serif`;
+  ctx.font = font;
+  return {size,font,width:width * .81,measure:value => ctx.measureText(value).width};
+}
+
+function naturalHeadline(ctx, width, text) {
+  for (const scale of [1, .92, .84]) {
+    const metrics = headlineMetrics(ctx, width, scale);
+    const lines = splitKoreanCaptionLines(text, metrics);
+    if (lines.length && lines.length <= 2 && lines.every(line => metrics.measure(line) <= metrics.width)) {
+      return {font:metrics.font,size:metrics.size,maxWidth:metrics.width,lines,
+        inkDescent:ctx.measureText(lines.at(-1)).actualBoundingBoxDescent};
+    }
+  }
+  return null;
+}
+
 function layoutHeadline(ctx, width, text) {
   if (!text) return null;
-  const size = Math.round(82 * width / 1080);
-  const font = `800 ${size}px Pretendard, "Noto Sans CJK KR", sans-serif`;
-  const maxWidth = width * .81;
-  ctx.font = font;
+  const natural = naturalHeadline(ctx, width, text);
+  if (natural) return natural;
+  const metrics = headlineMetrics(ctx, width);
+  const {font, size, width: maxWidth} = metrics;
+  // Long hand-written titles from existing drafts still use the renderer's overflow fallback.
   const lines = [];
   let line = "";
   for (const word of text.split(" ")) {
@@ -587,7 +608,7 @@ export async function prepareLocalShorts(source, {
     if (imported && captions.at(-1).end > total + .5) {
       throw new Error("SRT의 마지막 자막 시간이 원본 영상보다 길어요. 같은 원본에서 내보낸 SRT인지 확인해 주세요.");
     }
-    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,
+    const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,showHeadline,
       glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
     const sourceInfo = {duration:total,videoStart:origin,fingerprint:await sourceFingerprint(source)};
     let windows;
@@ -645,7 +666,7 @@ export async function prepareLocalShorts(source, {
       } catch (error) {
         if (error.name === "AbortError") throw error;
         recognitionFailed = true;
-        warnings.push(autoCaptions ? `${error.message} SRT를 불러오거나 자막을 직접 입력할 수 있어요.` : "음성을 인식할 수 없어 포맷 이름을 제목으로 사용했습니다.");
+        warnings.push(autoCaptions ? `${error.message} SRT를 불러오거나 자막을 직접 입력할 수 있어요.` : "음성을 인식할 수 없어 자동 제목을 만들지 못했어요.");
       }
     }
     if (autoCaptions && !captions.length && !recognitionFailed) {
@@ -672,15 +693,26 @@ export async function prepareLocalShorts(source, {
     }
     await loadCaptionFont([...detected,...captions],captionStyle);
     const metrics = captionMeasurer(width,captionStyle);
+    let titleContext;
+    if (automaticHeadline) {
+      await document.fonts?.load("800 48px Pretendard", "쇼트컷 Aa").catch(() => {});
+      titleContext = document.createElement("canvas").getContext("2d");
+    }
     const clips = windows.map(([start,end],index) => {
       const number = String(index + 1).padStart(2, "0");
       const segments = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
-        .map(cue => ({...cue,start:Math.max(0,cue.start - start),end:Math.min(end,cue.end) - start,
-          flags:imported && (cue.start < start - 1 / OUTPUT_FPS || cue.end > end + 1 / OUTPUT_FPS)
-            ? [...(cue.flags || []),"쇼츠 경계에서 잘린 원본 자막 · 원음 확인"] : cue.flags,
-          words:cue.words?.filter(word => word.start >= start && word.end <= end)
-            .map(word => ({...word,start:word.start - start,end:word.end - start}))}));
-      const title = showHeadline === false ? "" : headline || (automaticHeadline ? spokenHeadline(segments,format.name) : "");
+        .map(cue => {
+          const clipped = cue.start < start - 1 / OUTPUT_FPS || cue.end > end + 1 / OUTPUT_FPS;
+          return {...cue,clipped,start:Math.max(0,cue.start - start),end:Math.min(end,cue.end) - start,
+            flags:imported && clipped ? [...(cue.flags || []),"쇼츠 경계에서 잘린 원본 자막 · 원음 확인"] : cue.flags,
+            words:cue.words?.filter(word => word.start >= start && word.end <= end)
+              .map(word => ({...word,start:word.start - start,end:word.end - start}))};
+        });
+      const picked = automaticHeadline ? selectClipHeadline(segments.filter(cue => !cue.clipped),{
+        preset,maxChars:42,fitCandidate:text => Boolean(naturalHeadline(titleContext,width,text)),
+      }) : null;
+      const title = showHeadline === false ? "" : headline || picked?.text || "";
+      const headlineMode = showHeadline === false ? "disabled" : headline ? "manual" : automaticHeadline ? "automatic" : "none";
       let cues = imported ? segments.map((cue,cueIndex) => ({
         id:`srt-${cueIndex + 1}`,start:Math.round(cue.start * 1_000_000) / 1_000_000,
         end:Math.round(cue.end * 1_000_000) / 1_000_000,text:cue.text,originalText:cue.text,
@@ -694,7 +726,8 @@ export async function prepareLocalShorts(source, {
         },
       }));
       const audioStatus = cues.length ? "captioned" : imported ? "srt-gap" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
-      return {id:`clip-${number}`,start,end,title,cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
+      return {id:`clip-${number}`,start,end,title,headlineMode,headlineEvidence:picked?.evidence ?? null,
+        cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
     });
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
     if (!hasRange && windows.some(([start], index) => index > 0 && start < windows[index - 1][1] - .03)) warnings.push("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.");

@@ -7,8 +7,8 @@
   <meta name="description" content="파일이나 vidIQ에서 받은 YouTube 원본으로 자막을 검토하고 세로형 쇼츠를 만드는 편집 스튜디오.">
   <title>쇼트컷 · 쇼츠 스튜디오</title>
   <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
-  <link rel="stylesheet" href="/styles.css?v=20261204-result-library">
-  <script src="/app.js?v=20261204-result-library" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261204-title-review">
+  <script src="/app.js?v=20261204-title-review" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -289,8 +289,8 @@
   <dialog id="caption-review" class="caption-review" aria-labelledby="caption-review-title">
     <header class="caption-review-header">
       <div>
-        <h2 id="caption-review-title">자막 초안 검토</h2>
-        <p class="input-note">원본을 들으며 자막을 고치고, 각 클립을 확인한 뒤 MP4를 만드세요.</p>
+        <h2 id="caption-review-title">제목과 자막 검토</h2>
+        <p class="input-note">원본을 들으며 제목과 자막을 확인한 뒤 MP4를 만드세요.</p>
         <p class="review-profile" data-review="caption-profile" hidden></p>
       </div>
       <button type="button" class="icon-button" data-review="close" aria-label="자막 검토 화면 닫기">×</button>
@@ -311,6 +311,21 @@
             <span>클립 재생 위치</span><output data-review="seek-time" aria-live="off"></output>
             <input data-review="seek" type="range" min="0" max="0" value="0" step="0.01" aria-label="클립 재생 위치">
           </label>
+          <section class="review-headline" aria-label="클립 상단 제목" data-review="headline-panel" hidden>
+            <div class="review-headline-heading">
+              <label for="review-headline-input">이 클립의 상단 제목</label>
+              <span class="input-note" data-review="headline-mode" hidden></span>
+            </div>
+            <input id="review-headline-input" type="text" data-review="headline-input" maxlength="110" placeholder="제목 없음" aria-describedby="review-headline-help" autocomplete="off">
+            <p class="input-note" id="review-headline-help">필요한 경우 수정하세요. 비워 두면 이 클립의 제목을 숨깁니다.</p>
+            <div class="review-headline-evidence" data-review="headline-evidence" hidden>
+              <div class="review-headline-heading">
+                <span class="input-note">자동 제목에 참고한 원문</span>
+                <button class="text-button" type="button" data-review="headline-listen" hidden>근거 구간 듣기</button>
+              </div>
+              <blockquote data-review="headline-source"></blockquote>
+            </div>
+          </section>
         </section>
 
         <section class="review-editor" aria-labelledby="review-cues-title">

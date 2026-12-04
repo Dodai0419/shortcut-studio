@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {approveCaptionCues, captionPhrases, drawCaption} from "../dist/caption-layout.mjs";
+import {approveCaptionCues, captionPhrases, drawCaption, preferredCaptionBreak, splitKoreanCaptionLines} from "../dist/caption-layout.mjs";
 import {approvedSrt} from "../dist/hosted-media.mjs";
 
 const metrics = {width:16,measure:text => [...text].length};
@@ -27,6 +27,82 @@ test("a short verb suffix can join its preceding caption", () => {
   assert.equal(draft.length,1);
   assert.equal(textOf(draft),"친한 친구를 임명 했습니다.");
   assert.equal(draft[0].end,2.6);
+});
+
+test("Korean typography keeps particles, dependent nouns, and numbered units with their phrase", () => {
+  const withWidth = width => ({...metrics, width});
+  const source = "이번에 제출할 수 있는 보고서 세 개가 남았습니다";
+  assert.deepEqual(splitKoreanCaptionLines(source, withWidth(12)), ["이번에 제출할 수 있는", "보고서 세 개가", "남았습니다"]);
+  const numbers = "가입자 수가 1,250 명 늘었고 연 3.5 % 증가했습니다.";
+  const grouped = splitKoreanCaptionLines(numbers, withWidth(13));
+  assert.equal(grouped.join(" "), numbers);
+  assert.ok(grouped.some(line => line.includes("1,250 명")));
+  assert.ok(grouped.some(line => line.includes("3.5 %")));
+  const amount = "구매 가격은 30만 원입니다.";
+  assert.deepEqual(splitKoreanCaptionLines(amount, withWidth(11)), ["구매 가격은", "30만 원입니다."]);
+  const cost = "총비용은 1,500만 원으로 정했습니다.";
+  assert.ok(captionPhrases([{start:0,end:3,text:cost}], 4, withWidth(11))
+    .some(cue => cue.text.split("\n").some(line => line.includes("1,500만 원으로"))));
+  assert.deepEqual(splitKoreanCaptionLines("전체 예산은 30만 원이며 추가 결제를 하지 않아도 됩니다.", withWidth(18)),
+    ["전체 예산은 30만 원이며", "추가 결제를 하지 않아도 됩니다."]);
+  const particle = "민수 에게 이 자료를 먼저 전달했습니다";
+  const rows = splitKoreanCaptionLines(particle, withWidth(11));
+  assert.ok(rows[0].startsWith("민수 에게"));
+  assert.equal(rows.join(" "), particle);
+});
+
+test("breaks favor clauses, keep punctuation and ordinals together, and use textarea coordinates", () => {
+  assert.deepEqual(splitKoreanCaptionLines("오늘 좋은 결과를 냈지만 그래서 다시 계획했습니다.", {...metrics, width:15}),
+    ["오늘 좋은 결과를 냈지만", "그래서 다시 계획했습니다."]);
+  assert.deepEqual(splitKoreanCaptionLines("계산 순서를 바꾸면 풀이 시간이 30초 줄어요.", {...metrics, width:17}),
+    ["계산 순서를 바꾸면", "풀이 시간이 30초 줄어요."]);
+  const bracketed = "제목 ( 첫 번째 규칙 ) 다음 내용입니다";
+  const rows = splitKoreanCaptionLines(bracketed, {...metrics, width:10});
+  assert.equal(rows.join(" "), bracketed);
+  assert.ok(rows.some(line => line.includes("첫 번째")));
+  assert.ok(rows.every(line => !line.startsWith(")") && !line.endsWith("(")));
+  const text = "📚 제출할 수 있다면 같이 갈 수도 있어요";
+  assert.equal(preferredCaptionBreak(text, metrics), text.indexOf("같이"));
+  assert.equal(preferredCaptionBreak("한단어", metrics), -1);
+});
+
+test("auto paging pauses between spoken phrases and preserves every aligned word", () => {
+  const original = "첫 문장이 여기서 끝납니다. 그래서 다음 이야기를 시작합니다.";
+  const starts = [0, .25, .5, .8, 2.3, 2.65, 2.9, 3.3];
+  const words = original.split(" ").map((text, index) => ({text, start:starts[index], end:starts[index] + .18, timing:"model"}));
+  const draft = captionPhrases([{start:0, end:3.8, text:original, words}], 4, {...metrics, width:13});
+  assert.equal(textOf(draft), original);
+  assert.equal(draft.length, 2);
+  assert.equal(draft[0].end, 1.16);
+  assert.equal(draft[1].start, starts[4]);
+  assert.ok(draft[1].text.startsWith("그래서"));
+  assert.deepEqual(draft.flatMap(cue => cue.words), words);
+});
+
+test("manual captions retain explicit layout and authored cue times", () => {
+  const text = "제목은\n여기에 둡니다.";
+  const manual = [{id:"source-1", start:.123456, end:2.234567, text}];
+  const approved = approveCaptionCues(manual, 4, metrics, manual);
+  assert.equal(approved[0].text, text);
+  assert.deepEqual([approved[0].start, approved[0].end], [manual[0].start, manual[0].end]);
+  assert.deepEqual(approved[0].rows, [["제목은"], ["여기에", "둡니다."]]);
+  assert.deepEqual(splitKoreanCaptionLines(text, metrics), ["제목은", "여기에 둡니다."]);
+  const imported = [{...manual[0], text:"세 줄을\n두 줄로\n고칩니다."}];
+  const reflowed = approveCaptionCues(imported, 4, {...metrics, width:11}, imported);
+  assert.equal(textOf(reflowed), "세 줄을 두 줄로 고칩니다.");
+  assert.equal(reflowed[0].rows.length, 2);
+  assert.deepEqual([reflowed[0].start, reflowed[0].end], [manual[0].start, manual[0].end]);
+});
+
+test("a dependent noun can rejoin its phrase across nearby draft segments", () => {
+  const draft = captionPhrases([
+    {start:0, end:1.3, text:"이 결과를 놓칠"},
+    {start:1.4, end:2.6, text:"수 있어요"},
+  ], 3, {...metrics, width:11});
+  assert.equal(draft.length, 1);
+  assert.equal(draft[0].text, "이 결과를\n놓칠 수 있어요");
+  assert.equal(draft[0].start, 0);
+  assert.equal(draft[0].end, 2.6);
 });
 
 test("review edits preserve the approved text and invalidate old word alignment", () => {
