@@ -75,7 +75,7 @@ def duration_settings(query):
 
 
 def selection_settings(config):
-    return {key: config[key] for key in ("count", "preset", "duration_min", "duration_max") if key in config}
+    return {key: config[key] for key in ("count", "preset", "duration_min", "duration_max", "backgroundMusic") if key in config}
 
 
 def parse_settings(query):
@@ -102,6 +102,12 @@ def parse_settings(query):
         "asr_profile": choices(query, "asr_profile", "standard", {"standard", "quality"}),
         "glossary": glossary or None,
         "resolution": int(choices(query, "resolution", "1080", {"720", "1080"})),
+        "backgroundMusic": {
+            "enabled": choices(query, "bgm_enabled", "false", {"true", "false"}) == "true",
+            "track": choices(query, "bgm_track", "calm-keys", {"calm-keys", "soft-pulse"}),
+            "mode": choices(query, "bgm_mode", "auto", {"auto", "manual"}),
+            "volume": number(query, "bgm_volume", 18, 0, 100, "배경음악 음량은 0~100 사이로 입력해 주세요."),
+        },
         "caption_settings": {
             **({"accent": accent} if accent else {}),
             "position": choices(query, "caption_position", "auto", {"auto", "upper", "center", "lower", "top", "middle", "bottom"}),

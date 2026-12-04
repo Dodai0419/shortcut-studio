@@ -87,6 +87,8 @@ _HOOK = re.compile(
 )
 _SENTENCE_END = re.compile(r"[.!?。！？…]+[”’\"'\)\]」』]*$")
 _DEPENDENT_OPENING = re.compile(r"^(?:그런데|그래서|그리고|그러면|그러니까|이어서|앞서|아까|하지만|\b(?:and|but|then|therefore)\b)", re.I)
+_CLIP_PAYOFF = re.compile(r"(?:결론|결과적으로|결과는|정답|바로\s+이|이유는|덕분에|해결했|달라졌|성공했|절약했|그래서\s+핵심|\b(?:answer|conclusion|ended up|as a result|that is why)\b)", re.I)
+_CLIP_QUESTION = re.compile(r"(?:[?？][\"'”’)]*$|(?:할까요|일까요|됩니까|인가요|되나요|어떨까요)[.。]?$)")
 _TIMECODE = r"(?:\d{1,3}:)?\d{1,2}:\d{2}[,.]\d{1,3}"
 _VTT_CUE = re.compile(rf"^\s*({_TIMECODE})\s*-->\s*({_TIMECODE}).*$", re.MULTILINE)
 _HEX = re.compile(r"#?[0-9a-fA-F]{6}\Z")
@@ -282,7 +284,79 @@ def _speech_segments(transcript, duration):
     return sorted(segments, key=lambda segment: (segment[0], segment[1]))
 
 
-def _select_windows(media, count, desired_length, segments, activity):
+def _selection_topics(segments):
+    from caption_orthography import _kiwi
+
+    texts = [item[2] for item in segments]
+    kiwi = _kiwi() if any(re.search(r"[가-힣]", text) for text in texts) else None
+    if kiwi is not None:
+        try:
+            return [{token.form.lower() for token in tokens if token.tag in {"NNG", "NNP", "SL", "SN"}
+                     and (len(token.form) >= 2 or token.tag == "SN") and token.form.lower() not in _TITLE_TOPIC_IGNORE}
+                    for tokens in kiwi.tokenize(texts)]
+        except (RuntimeError, ValueError, OSError):
+            pass
+    return [_title_topics(text) for text in texts]
+
+
+def _window_scorer(segments, activity, marks):
+    """Factor speech arc, cut safety, and visual/audio evidence into each candidate."""
+    starts = [item[0] for item in segments]
+    longest = max((right - left for left, right, _, _ in segments), default=0)
+    profiles = [(topics, bool(_HOOK.search(text)), bool(_CLIP_PAYOFF.search(text)),
+                 bool(_CLIP_QUESTION.search(text)), bool(_TITLE_ENDING.search(text.rstrip(" .。"))),
+                 bool(_TITLE_GREETING.search(text) or _TITLE_FILLER.search(text) or _DEPENDENT_OPENING.search(text)),
+                 bool(_CONNECTIVE_END.search(text.rstrip(" .,。"))))
+                for (_, _, text, _), topics in zip(segments, _selection_topics(segments))]
+    activity_times = []
+    cumulative = [0.0]
+    for second, weight in sorted(activity):
+        activity_times.append(second)
+        cumulative.append(cumulative[-1] + weight)
+
+    def score(start, end):
+        length = end - start
+        first, last = bisect_left(starts, start - longest), bisect_left(starts, end)
+        indices = [idx for idx in range(first, last) if segments[idx][1] > start]
+        low, high = bisect_left(activity_times, start), bisect_left(activity_times, end)
+        intensity = (cumulative[high] - cumulative[low]) / length
+        near_start = bisect_left(marks, start - 0.25) != bisect_right(marks, start + 0.25)
+        near_end = bisect_left(marks, end - 0.25) != bisect_right(marks, end + 0.25)
+        ranking = intensity + 0.36 * (near_start + near_end)
+        if not indices:
+            return ranking - 2.0 if segments else ranking
+
+        first_start = segments[indices[0]][0]
+        last_end = max(segments[idx][1] for idx in indices)
+        cuts_open = any(segments[idx][0] < start - 0.16 and segments[idx][1] > start + 0.16 for idx in indices)
+        cuts_close = any(segments[idx][0] < end - 0.13 and segments[idx][1] > end + 0.135 for idx in indices)
+        complete_open = start - 0.14 <= first_start <= start + 0.65
+        complete_close = end - 0.65 <= last_end <= end + 0.10
+        cursor, spoken, pauses = start, 0.0, 0.0
+        for idx in indices:
+            left, right = segments[idx][:2]
+            pauses += max(0, left - cursor - 1.05)
+            spoken += max(0, min(end, right) - max(cursor, left))
+            cursor = max(cursor, min(end, right))
+        tail = max(0, end - last_end - 0.45)
+        early = [idx for idx in indices if start - 0.14 <= starts[idx] <= start + min(5, length / 3)]
+        later = [idx for idx in indices if segments[idx][1] <= end + 0.10 and segments[idx][1] >= start + 0.40 * length]
+        hook = any((profiles[idx][1] or profiles[idx][3]) and not profiles[idx][5] for idx in early)
+        payoff = any(profiles[idx][2] and not profiles[idx][6] for idx in later)
+        first_topics = set().union(*(profiles[idx][0] for idx in indices[:2]))
+        late_topics = set().union(*(profiles[idx][0] for idx in later[-2:]))
+        closure = complete_close and not (profiles[indices[-1]][3] or profiles[indices[-1]][6])
+        ending = closure and profiles[indices[-1]][4]
+        concordance = min(1.0, len(first_topics & late_topics) / max(1, min(len(first_topics), len(late_topics))))
+        return (ranking + 5.3 * spoken / length + 1.35 * complete_open + 1.3 * complete_close
+                + 0.85 * hook + 1.2 * payoff + 0.85 * ending + 0.75 * concordance
+                - 3.35 * cuts_open - 3.2 * cuts_close - 0.48 * min(8, pauses + tail)
+                - 1.20 * profiles[indices[0]][5] - 0.9 * (complete_close and not closure))
+
+    return score
+
+
+def _select_windows(media, count, desired_length, segments, activity, boundaries=()):
     horizon = media["duration"]
     if count == 1 and horizon <= desired_length:
         return [(0.0, horizon)]
@@ -299,53 +373,35 @@ def _select_windows(media, count, desired_length, segments, activity):
     bins = [(index * slice_length + (slice_length - length) / 2,
              index * slice_length + (slice_length + length) / 2)
             for index in range(count)]
-    if not segments and not activity:
+    if not segments and not activity and not boundaries:
         return bins
 
     segment_starts = [segment[0] for segment in segments]
-    segment_boundaries = sorted({min(horizon, stop + 0.15) for _, stop, _, _ in segments})
-    longest_segment = max((end - start for start, end, _, _ in segments), default=0)
-    activity = sorted(activity)
-    activity_times = [second for second, _ in activity]
-    cumulative_activity = [0.0]
-    for _, weight in activity:
-        cumulative_activity.append(cumulative_activity[-1] + weight)
+    marks = sorted(set(boundaries) | {0, horizon})
+    segment_boundaries = sorted(set(marks) | {min(horizon, stop + 0.12) for _, stop, _, _ in segments})
+    evidence_score = _window_scorer(segments, activity, marks)
 
-    def score(start, end):
-        left = bisect_left(segment_starts, start - longest_segment)
-        right = bisect_left(segment_starts, end)
-        inside = [segment for segment in segments[left:right] if segment[1] > start]
-        spoken = sum(min(end, stop) - max(start, begin) for begin, stop, _, _ in inside)
-        opening = " ".join(text for begin, _, text, _ in inside
-                           if start - 0.2 <= begin < start + min(5, length / 3))
-        cuts_opening = any(begin < start - 0.2 and stop > start + 0.24 for begin, stop, _, _ in inside)
-        cuts_ending = any(begin < end - 0.24 and stop > end + 0.2 for begin, stop, _, _ in inside)
-        starts_sentence = bool(inside and start - 0.2 <= inside[0][0] <= start + 0.65)
-        ends_sentence = bool(inside and end - 0.55 <= inside[-1][1] <= end + 0.1)
-        activity_start = bisect_left(activity_times, start)
-        activity_end = bisect_left(activity_times, end)
-        intensity = (cumulative_activity[activity_end] - cumulative_activity[activity_start]) / (end - start)
+    def rank(start, end):
         slice_midpoint = (int((start + end) / 2 / slice_length) + 0.5) * slice_length
         balance = 0.025 * (1 - min(1, abs((start + end) / 2 - slice_midpoint) / (slice_length / 2)))
         length_penalty = 2.5 * abs(end - start - length) / length
-        return (5 * min(1, spoken / (end - start)) + 0.8 * bool(_HOOK.search(opening))
-                + 1.35 * starts_sentence + 0.8 * ends_sentence - 2.5 * cuts_opening - 1.05 * cuts_ending
-                + intensity + balance - length_penalty)
+        return evidence_score(start, end) + balance - length_penalty
 
     max_start = max(0, horizon - length)
     step = max(0.3, min(3, length / 7), max_start / 1800)
     starts = {min(max_start, index * step) for index in range(math.ceil(max_start / step) + 1)}
-    starts.update(max(0, start - 0.15) for start in segment_starts if start <= horizon - 0.82 * length)
+    starts.update(_sample_times([max(0, start - 0.10) for start in segment_starts if start <= horizon - 0.82 * length], 1600))
+    starts.update(_sample_times([mark for mark in marks if mark <= horizon - 0.82 * length], 1000))
     starts.update(start for start, _ in bins)
     candidates = []
     for start in starts:
         end = min(horizon, start + length)
-        candidates.append((start, end, score(start, end)))
+        candidates.append((start, end, rank(start, end)))
         earliest_end = bisect_left(segment_boundaries, start + length * 0.82)
         latest_end = bisect_right(segment_boundaries, end + min(1.6, length * 0.15))
-        for boundary in segment_boundaries[earliest_end:latest_end]:
+        for boundary in _sample_times(segment_boundaries[earliest_end:latest_end], 10):
             if abs(boundary - end) > 0.03:
-                candidates.append((start, boundary, score(start, boundary)))
+                candidates.append((start, boundary, rank(start, boundary)))
 
     return _ranked_nonoverlapping(candidates, count, bins)
 
@@ -405,9 +461,9 @@ def _select_range_windows(media, count, minimum, maximum, segments, activity, bo
 
     starts = [start for start, _, _, _ in segments]
     speech_ends = [end for _, end, _, _ in segments]
-    longest = max((end - start for start, end, _, _ in segments), default=0)
     marks = sorted(set(boundaries) | {0, horizon})
     stops = sorted(set(marks) | {min(horizon, end + 0.10) for end in speech_ends})
+    payoff_stops = sorted({min(horizon, right + 0.10) for _, right, text, _ in segments if _CLIP_PAYOFF.search(text)})
     usable_starts = {max(0, start - 0.10) for start in starts}
     usable_starts.update(_sample_times(marks, 1000))
     step = max(0.75, min(3, minimum / 4), horizon / 1600)
@@ -418,41 +474,13 @@ def _select_range_windows(media, count, minimum, maximum, segments, activity, bo
     hooks = [max(0, begin - 0.10) for begin, _, text, _ in segments if _HOOK.search(text)]
     usable_starts.update(_sample_times(hooks, 600))
 
-    activity_times = []
-    cumulative_activity = [0.0]
-    for second, weight in sorted(activity):
-        activity_times.append(second)
-        cumulative_activity.append(cumulative_activity[-1] + weight)
+    evidence_score = _window_scorer(segments, activity, marks)
 
-    def score(start, end):
+    def rank(start, end):
         length = end - start
-        first, last = bisect_left(starts, start - longest), bisect_left(starts, end)
-        inside = [segment for segment in segments[first:last] if segment[1] > start]
-        activity_first, activity_last = bisect_left(activity_times, start), bisect_left(activity_times, end)
-        intensity = (cumulative_activity[activity_last] - cumulative_activity[activity_first]) / length
-        near_start = bisect_left(marks, start - 0.25) != bisect_right(marks, start + 0.25)
-        near_end = bisect_left(marks, end - 0.25) != bisect_right(marks, end + 0.25)
         midpoint = (start + end) / 2
         spread = 0.025 * (1 - min(1, abs(midpoint % period - period / 2) / (period / 2)))
-        ranking = intensity + 0.4 * near_start + 0.4 * near_end + spread
-        ranking -= 0.7 * (length - minimum) / max(maximum - minimum, 1)
-        if not inside:
-            return ranking - 2.0 if segments else ranking
-
-        spoken = sum(min(end, stop) - max(start, begin) for begin, stop, _, _ in inside)
-        first_start, first_end, first_text, _ = inside[0]
-        _, last_end, last_text, _ = inside[-1]
-        cuts_opening = first_start < start - 0.18 and first_end > start + 0.18
-        cuts_ending = last_end > end + 0.18
-        complete_opening = start - 0.14 <= first_start <= start + 0.6
-        complete_ending = end - 0.55 <= last_end <= end + 0.1
-        hook = bool(_HOOK.search(first_text)) and complete_opening
-        independent = not _DEPENDENT_OPENING.search(first_text) and complete_opening
-        natural_close = bool(_SENTENCE_END.search(last_text)) and complete_ending
-        dead_air = max(0, first_start - start - 0.25) + max(0, end - last_end - 0.25)
-        return (ranking + 5.0 * min(1, spoken / length) + 1.3 * complete_opening
-                + 1.4 * complete_ending + 0.7 * hook + 0.4 * independent + 0.4 * natural_close
-                - 3.5 * cuts_opening - 3.0 * cuts_ending - 0.4 * min(dead_air, 5))
+        return evidence_score(start, end) + spread - 0.35 * (length - minimum) / max(maximum - minimum, 1)
 
     candidates = []
     for start in sorted(usable_starts):
@@ -461,8 +489,10 @@ def _select_range_windows(media, count, minimum, maximum, segments, activity, bo
         if earliest > latest + 1e-7:
             continue
         start_index, stop_index = bisect_left(stops, earliest), bisect_right(stops, latest)
-        endings = {min(latest, earliest), *_sample_times(stops[start_index:stop_index], 9)}
-        candidates.extend((start, end, score(start, end)) for end in endings)
+        payoff_index, payoff_end = bisect_left(payoff_stops, earliest), bisect_right(payoff_stops, latest)
+        endings = {min(latest, earliest), *_sample_times(stops[start_index:stop_index], 9),
+                   *_sample_times(payoff_stops[payoff_index:payoff_end], 4)}
+        candidates.extend((start, end, rank(start, end)) for end in endings)
     return _ranked_nonoverlapping(candidates, feasible, baseline)
 
 
@@ -1003,18 +1033,27 @@ def _filter_graph(media, preset, width, subtitle_name, headline, focus):
     return ";".join(filters)
 
 
-def _render(source, working, filename, start, end, graph, media, report):
+def _render(source, working, filename, start, end, graph, media, report, music=None):
     length = max(1 / 30, end - start)
     ffmpeg = _program("ffmpeg")
-    command = [
+    inputs = [
         ffmpeg, "-v", "error", "-nostdin", "-y", "-ss", f"{start:.6f}", *_FFMPEG_INPUT,
-        "-i", str(source), "-filter_complex_threads", "1", "-filter_complex", graph,
+        "-i", str(source),
+    ]
+    if music:
+        from background_music import music_filter
+
+        inputs.extend(["-stream_loop", "-1", "-protocol_whitelist", "file", "-f", "wav", "-i", "background.wav"])
+        graph = f"{graph};{music_filter(music, media['audio_index'], length)}"
+    command = [
+        *inputs, "-filter_complex_threads", "1", "-filter_complex", graph,
         "-map", "[styled]", "-t", f"{length:.6f}", "-c:v", "libx264", "-threads:v", "3",
         "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
         "-map_metadata", "-1", "-map_chapters", "-1",
     ]
-    if media["has_audio"]:
-        command.extend(["-map", f"0:{media['audio_index']}?", "-c:a", "aac", "-b:a", "128k", "-ac", "2"])
+    if music or media["has_audio"]:
+        audio = "[mixed]" if music else f"0:{media['audio_index']}?"
+        command.extend(["-map", audio, "-c:a", "aac", "-b:a", "128k", "-ac", "2"])
     command.extend(["-progress", "pipe:1", "-nostats", filename])
 
     with tempfile.TemporaryFile(mode="w+b") as errors:
@@ -1073,18 +1112,17 @@ def _analyze_windows(source, media, count, preset, captions, transcript, languag
     boundaries = []
     selection = "speech" if segments else "uniform"
     prefer_motion = preset in {"sports", "gaming"}
-    if not segments or prefer_motion:
-        try:
-            from media_analysis import analyze_activity
+    try:
+        from media_analysis import analyze_activity
 
-            analysis = analyze_activity(source, media["duration"], has_audio=media["has_audio"],
-                                        prefer_motion=prefer_motion or not media["has_audio"])
-            activity = analysis["points"]
-            boundaries = analysis.get("boundaries", [])
-            if not segments and (activity or boundaries):
-                selection = analysis["method"]
-        except (ImportError, RuntimeError, OSError, subprocess.SubprocessError):
-            pass
+        analysis = analyze_activity(source, media["duration"], has_audio=media["has_audio"],
+                                    prefer_motion=prefer_motion or not media["has_audio"])
+        activity = analysis["points"]
+        boundaries = analysis.get("boundaries", [])
+        if not segments and (activity or boundaries):
+            selection = analysis["method"]
+    except (ImportError, RuntimeError, OSError, subprocess.SubprocessError):
+        pass
     if asr_unavailable:
         warnings.append("음성 인식 모델을 사용할 수 없어 " + (
             "음량과 장면 변화를 기준으로 구간을 골랐습니다." if activity
@@ -1096,7 +1134,7 @@ def _analyze_windows(source, media, count, preset, captions, transcript, languag
         if len(windows) < count:
             warnings.append(f"요청한 {count}개 중 {minimum:g}~{maximum:g}초 범위의 겹치지 않는 구간 {len(windows)}개를 만들었습니다.")
     else:
-        windows = _select_windows(media, count, target_length, segments, activity)
+        windows = _select_windows(media, count, target_length, segments, activity, boundaries)
         if any(end - start < target_length * 0.77 for start, end in windows):
             warnings.append("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.")
         if any(previous[1] - current[0] > 0.02 for previous, current in zip(windows, windows[1:])):
@@ -1123,7 +1161,8 @@ def _approved_clips(clips, count, length):
 def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=35, duration_min=None,
                  duration_max=None, on_progress=None,
                  transcript=None, caption_settings=None, language=None, headline=None, resolution=None,
-                 caption_style=None, prepare_only=False, approved_clips=None, asr_profile="standard", glossary=None):
+                 caption_style=None, prepare_only=False, approved_clips=None, asr_profile="standard", glossary=None,
+                 backgroundMusic=None):
     """Prepare caption drafts, render reviewed snapshots, or render an automatic job."""
     if prepare_only and approved_clips is not None:
         raise PipelineError("초안 준비와 검수본 내보내기를 한 번에 실행할 수 없습니다.")
@@ -1139,6 +1178,17 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
     if not has_range and not 5 <= target_length <= 120:
         raise PipelineError("쇼츠 목표 길이는 5초에서 120초 사이로 선택해 주세요.")
     settings = caption_settings or caption_style or {}
+    music = None
+    if isinstance(backgroundMusic, dict) and backgroundMusic.get("enabled") is True:
+        from background_music import TRACKS
+
+        track = backgroundMusic.get("track", "calm-keys")
+        mode = backgroundMusic.get("mode", "auto")
+        volume = _finite(backgroundMusic.get("volume", 18))
+        if not isinstance(track, str) or track not in TRACKS or mode not in ("auto", "manual") or volume is None or not 0 <= volume <= 100:
+            raise PipelineError("배경음악, 음량 모드, 음량을 확인해 주세요.")
+        if volume:
+            music = {"track": track, "mode": mode, "volume": volume}
     width = resolution or 1080
     if width not in (720, 1080):
         raise PipelineError("720p 또는 1080p 해상도를 선택해 주세요.")
@@ -1203,6 +1253,10 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
     progress("render", 38)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=output_dir) as folder:
         working = Path(folder)
+        if music and planned:
+            from background_music import write_loop
+
+            write_loop(working / "background.wav", music["track"])
         for index, (start, end, title, printed_headline, cues) in enumerate(planned, 1):
             stem = f"clip-{index:02d}"
             filename = f"{stem}.mp4"
@@ -1226,7 +1280,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
             def report(fraction):
                 progress("render", min(97, 38 + round(59 * (index - 1 + fraction) / len(windows))))
 
-            thumbnail = _render(source, working, filename, start, end, graph, media, report)
+            thumbnail = _render(source, working, filename, start, end, graph, media, report, music)
             clips.append({
                 "filename": filename, "thumbnail": thumbnail, "subtitle": subtitle, "title": title,
                 "start": round(start, 3), "end": round(end, 3), "duration": round(end - start, 3),

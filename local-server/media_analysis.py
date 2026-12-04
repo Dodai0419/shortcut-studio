@@ -139,24 +139,28 @@ def _activity_timeout(duration: float) -> float:
     return max(35, min(240, 18 + duration / 12))
 
 
-def _audio_activity(source: Path, duration: float) -> dict[int, float]:
+def _audio_activity(source: Path, duration: float) -> tuple[dict[int, float], set[float]]:
     key = "lavfi.astats.Overall.RMS_level"
     result = _ffmpeg(
         [
             "-threads", "2", "-i", str(source), "-map", "0:a:0", "-vn", "-t", f"{duration:.4f}",
-            "-af", "aresample=8000,aformat=channel_layouts=mono,asetnsamples=n=8000:p=0,"
+            "-af", "aresample=8000:async=1:first_pts=0,aformat=channel_layouts=mono,"
+            "silencedetect=noise=-43dB:d=0.45,"
+            "ametadata=mode=print:key=lavfi.silence_start:file=-,"
+            "ametadata=mode=print:key=lavfi.silence_end:file=-,asetnsamples=n=8000:p=0,"
             f"astats=metadata=1:reset=1,ametadata=mode=print:key={key}:file=-", "-f", "null", "-",
         ],
         timeout=_activity_timeout(duration),
     )
+    quiet_edges = {float(value) for value in re.findall(rb"lavfi\.silence_(?:start|end)=([\d.+eE-]+)", result)}
     levels = _metadata_values(result, key)
     audible = sorted(level for _, level in levels if math.isfinite(level) and level >= -55)
     if not audible:
-        return {}
+        return {}, quiet_edges
     low = max(-55, audible[len(audible) // 5] - 6)
     high = audible[(len(audible) * 9) // 10]
     span = max(high - low, 12)
-    return {int(time): min(1, max(0, (level - low) / span)) for time, level in levels if time >= 0}
+    return {int(time): min(1, max(0, (level - low) / span)) for time, level in levels if time >= 0}, quiet_edges
 
 
 def _scenedetect_activity(source: Path, duration: float, rate: float):
@@ -206,10 +210,10 @@ def analyze_activity(source: Path, duration: float, *, has_audio: bool, prefer_m
     if duration <= 0:
         return {"points": [], "method": "activity", "boundaries": []}
 
-    audio = {}
+    audio, quiet_edges = {}, set()
     if has_audio:
         try:
-            audio = _audio_activity(source, duration)
+            audio, quiet_edges = _audio_activity(source, duration)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             LOGGER.debug("Audio activity analysis skipped: %s", error)
 
@@ -245,7 +249,7 @@ def analyze_activity(source: Path, duration: float, *, has_audio: bool, prefer_m
         combined = audio if audio else visual
     points = [(min(second + 0.5, duration), value) for second, value in sorted(combined.items()) if value > 0.01]
     active = {second for second, weight in audio.items() if weight >= 0.18}
-    boundaries = set(cuts)
+    boundaries = set(cuts) | quiet_edges
     boundaries.update(second for second in active if second - 1 not in active)
     boundaries.update(second + 1 for second in active if second + 1 not in active)
     return {"points": points, "method": "scenes" if cuts else "activity",

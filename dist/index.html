@@ -7,8 +7,8 @@
   <meta name="description" content="파일이나 vidIQ에서 받은 YouTube 원본으로 자막을 검토하고 세로형 쇼츠를 만드는 편집 스튜디오.">
   <title>쇼트컷 · 쇼츠 스튜디오</title>
   <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
-  <link rel="stylesheet" href="/styles.css?v=20261204-title-review">
-  <script src="/app.js?v=20261204-title-review" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=20261204-audio-selection">
+  <script src="/app.js?v=20261204-audio-selection" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -132,6 +132,14 @@
                   </label>
                 </div>
               </div>
+              <div class="selection-setting">
+                <label for="selection-strategy">구간 고르는 방식</label>
+                <select id="selection-strategy" aria-describedby="selection-strategy-help">
+                  <option value="smart">전체 흐름 비교</option>
+                  <option value="full">전체 대사 정밀 분석</option>
+                </select>
+                <p class="input-note" id="selection-strategy-help">흐름 비교는 영상 전체를 훑고 후보의 대사를 확인해요. 정밀 분석은 전체 대사를 확인해 시간이 더 걸릴 수 있어요. 원본 SRT를 우선 사용해요.</p>
+              </div>
             </div>
 
           </fieldset>
@@ -189,6 +197,33 @@
               </div>
             </details>
             <p class="input-note" id="caption-fit-status" role="status" hidden></p>
+          </fieldset>
+
+          <fieldset id="bgm-options" class="caption-settings bgm-settings" aria-label="배경음악 설정" data-editing-only hidden>
+            <div class="setting-row bgm-row">
+              <div>
+                <label for="bgm-enabled">배경음악</label>
+                <span class="input-note row-note">완성 영상에 음악 추가</span>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="bgm-enabled" aria-controls="bgm-controls">
+                <span class="switch-track" aria-hidden="true"></span>
+              </label>
+            </div>
+            <div class="caption-fields bgm-fields" id="bgm-controls" hidden>
+              <div class="caption-selects">
+                <label>곡<select id="bgm-track"><option value="calm-keys">차분한 건반</option><option value="soft-pulse">부드러운 리듬</option></select></label>
+                <label>음량 조절<select id="bgm-mode" aria-describedby="bgm-mode-help"><option value="auto">자동</option><option value="manual">수동</option></select></label>
+              </div>
+              <p class="input-note" id="bgm-mode-help">자동으로 설정하면 말소리가 나올 때 음악을 낮춰요.</p>
+              <div class="bgm-volume" id="bgm-volume-wrap" hidden>
+                <label for="bgm-volume">음악 음량</label>
+                <output for="bgm-volume" id="bgm-volume-value" aria-live="off">18%</output>
+                <input type="range" id="bgm-volume" min="0" max="100" step="1" value="18">
+              </div>
+              <button class="text-button sample-button bgm-preview-button" type="button" id="bgm-preview">곡 미리 듣기</button>
+              <audio id="bgm-preview-audio" controls aria-label="배경음악 미리 듣기" preload="none" hidden></audio>
+            </div>
           </fieldset>
 
           <p class="form-error" id="form-error" hidden role="alert"></p>
@@ -301,6 +336,7 @@
         <section class="review-preview" aria-label="원본 영상과 파형">
           <label class="review-clip-label">검토할 클립<select data-review="clip"></select></label>
           <p class="input-note review-time" data-review="clip-time"></p>
+          <p class="input-note review-selection" data-review="selection-reason" hidden></p>
           <div class="review-player">
             <video data-review="video" controls playsinline preload="metadata" aria-label="원본 영상"></video>
             <p class="review-overlay" data-review="overlay" aria-hidden="true" hidden></p>

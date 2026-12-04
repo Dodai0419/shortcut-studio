@@ -120,6 +120,27 @@
               </div>
             </div>
 
+            <div class="caption-settings bgm-settings">
+              <div class="setting-row caption-row">
+                <div>
+                  <label for="bgm-enabled">배경음악</label>
+                  <span class="input-note row-note">내보낼 영상에 추가</span>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="bgm-enabled" aria-controls="bgm-controls">
+                  <span class="switch-track" aria-hidden="true"></span>
+                </label>
+              </div>
+              <div class="caption-fields" id="bgm-controls" hidden>
+                <div class="caption-selects">
+                  <label>곡<select id="bgm-track"><option value="calm-keys">잔잔한 건반</option><option value="soft-pulse">부드러운 리듬</option></select></label>
+                  <label>음량 조절<select id="bgm-mode"><option value="auto">자동 낮춤</option><option value="manual">고정 음량</option></select></label>
+                </div>
+                <label class="setting-row bgm-volume-label" for="bgm-volume"><span>기본 음량</span><output id="bgm-volume-value" for="bgm-volume">18%</output></label>
+                <input type="range" id="bgm-volume" min="0" max="100" value="18">
+              </div>
+            </div>
+
           </fieldset>
 
           <p class="form-error" id="form-error" hidden role="alert"></p>

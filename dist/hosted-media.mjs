@@ -1,9 +1,12 @@
 import {
-  ALL_FORMATS, AudioBufferSink, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
+  ALL_FORMATS, AudioBufferSink, AudioSample, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, CanvasSink, CanvasSource,
   EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, canEncodeAudio, canEncodeVideo,
 } from "./mediabunny.min.mjs";
 import {approveCaptionCues, captionMeasurer, captionPhrases, drawCaption, splitKoreanCaptionLines} from "./caption-layout.mjs";
 import {selectClipHeadline} from "./clip-headline.mjs";
+import {selectHighlights} from "./highlight-selection.mjs";
+import {placeSourceSpeech, planSourceSpeech} from "./source-speech-scan.mjs";
+import {BACKGROUND_MUSIC_TRACKS, createBackgroundMixer} from "./background-music.mjs";
 
 const formats = {
   lecture: { name: "강의·교육", layout: "panel", color: "#101513", accent: "#a6f36c", top: 518, height: 842 },
@@ -21,9 +24,16 @@ const HEADLINE_CENTER = 286;
 const HEADLINE_INK_BOTTOM = 430;
 const HEADSPACE_RECLAIM = 120;
 const OUTPUT_FPS = 30;
-const MAX_ANALYSIS_POINTS = 100;
+const MAX_ANALYSIS_POINTS = 180;
 const SPEECH_SAMPLE_RATE = 16000;
 const sourceFingerprints = new WeakMap();
+const selectionReasons = {
+  "question-and-answer":"질문과 답변이 함께 나오는 구간",
+  "completed-thought":"핵심 발화와 마무리가 이어지는 구간",
+  "transcript-context":"대사 문맥과 발화 경계를 비교해 고른 구간",
+  "active-moment":"장면 또는 소리 변화가 뚜렷한 구간",
+  "bounded-fallback":"선택한 길이에 맞춰 나눈 구간",
+};
 
 export async function sourceFingerprint(source) {
   if (!sourceFingerprints.has(source)) {
@@ -251,110 +261,51 @@ async function analyzeActivity(video, audio, origin, frameCount) {
     sampleMotion(video, times).catch(() => []),
     sampleAudioLevels(audio, times).catch(() => []),
   ]);
-  const peakMotion = Math.max(0, ...motion);
-  const peakAudio = Math.max(0, ...levels);
-  const strongMotion = peakMotion >= .04;
-  const variableAudio = levels.length > 1 && peakAudio >= .025 && peakAudio - Math.min(...levels) >= .02;
+  const normal = values => [...values].sort((a,b) => a - b).at(Math.floor(Math.max(0,values.length - 1) * .9)) ?? 0;
+  const typicalMotion = normal(motion);
+  const typicalAudio = normal(levels);
+  const strongMotion = Math.max(0, ...motion) >= .04;
+  const variableAudio = levels.length > 1 && typicalAudio >= .012 && typicalAudio - Math.min(...levels) >= .009;
   if (!strongMotion && !variableAudio) return null;
   const points = frames.map((frame, index) => ({
     frame,
-    weight: (strongMotion ? Math.min(1, (motion[index] || 0) / .15) : 0)
-      + (variableAudio ? Math.min(1, (levels[index] || 0) / Math.max(.06, peakAudio * .75)) : 0),
+    weight: (strongMotion ? .65 * Math.min(1, (motion[index] || 0) / Math.max(.09,typicalMotion)) : 0)
+      + (variableAudio ? Math.min(1, (levels[index] || 0) / Math.max(.025,typicalAudio)) : 0),
   }));
-  const quietLevel = Math.max(.01, peakAudio * .18);
-  const boundaries = frames.filter((_, index) => index > 0 && (
-    (strongMotion && motion[index] >= Math.max(.075, peakMotion * .38))
-    || (variableAudio && (levels[index] < quietLevel) !== (levels[index - 1] < quietLevel))
-  ));
+  const quietLevel = Math.max(.006, typicalAudio * .16);
+  const boundaries = frames.filter((_, index) => {
+    if (!index) return false;
+    const neighborhood = [motion[index - 1],motion[index + 1]].filter(Number.isFinite);
+    const surrounding = neighborhood.reduce((sum,value) => sum + value,0) / (neighborhood.length || 1);
+    const sceneCut = strongMotion && motion[index] >= Math.max(.065, surrounding * 1.85);
+    const speechGap = variableAudio && (levels[index] < quietLevel) !== (levels[index - 1] < quietLevel);
+    return sceneCut || speechGap;
+  });
   return {points, boundaries, interval};
 }
 
-function lowerBound(items, wanted) {
-  let lo = 0;
-  let hi = items.length;
-  while (lo < hi) {
-    const middle = (lo + hi) >> 1;
-    if (items[middle] < wanted) lo = middle + 1;
-    else hi = middle;
-  }
-  return lo;
+function musicSettings(value) {
+  const track = BACKGROUND_MUSIC_TRACKS.some(item => item.id === value?.track) ? value.track : BACKGROUND_MUSIC_TRACKS[0].id;
+  const mode = value?.mode === "manual" ? "manual" : "auto";
+  const volume = typeof value?.volume === "number" && Number.isFinite(value.volume) ? Math.max(0, Math.min(100, value.volume)) : 18;
+  return {enabled:value?.enabled === true,track,mode,volume};
 }
 
-function planRangeWindows(frameCount, count, minFrames, maxFrames, activity) {
-  const preferred = Math.min(Math.floor(frameCount / count), Math.round((minFrames + maxFrames) / 2));
-  const distributed = Array.from({length:count}, (_, index) => {
-    const left = Math.floor(frameCount * index / count);
-    const right = Math.floor(frameCount * (index + 1) / count);
-    const start = left + Math.floor((right - left - preferred) / 2);
-    return [start, start + preferred];
-  });
-  if (!activity) return distributed;
-
-  const { points, interval } = activity;
-  const boundaries = [0, ...activity.boundaries, frameCount];
-  const pointFrames = points.map(point => point.frame);
-  const scoreTotals = [0];
-  for (const point of points) scoreTotals.push(scoreTotals.at(-1) + point.weight);
-  const maxStart = frameCount - minFrames;
-  const starts = new Set([0, maxStart, ...distributed.map(([start]) => start)]);
-  for (const point of points) {
-    starts.add(Math.min(maxStart, point.frame));
-    starts.add(Math.max(0, Math.min(maxStart, point.frame - Math.round(preferred / 2))));
-  }
-  const distanceToBoundary = frame => {
-    const index = lowerBound(boundaries, frame);
-    return Math.min(Math.abs(frame - (boundaries[index] ?? frameCount)), Math.abs(frame - (boundaries[index - 1] ?? 0)));
-  };
-  const range = Math.max(OUTPUT_FPS, maxFrames - minFrames);
-  const candidates = [];
-  for (const start of starts) {
-    const endLimit = Math.min(frameCount, start + maxFrames);
-    const nearestBoundaries = boundaries.slice(lowerBound(boundaries, start + minFrames), lowerBound(boundaries, endLimit + 1));
-    const ends = new Set([start + minFrames, Math.min(endLimit, start + preferred), endLimit, ...nearestBoundaries]);
-    for (const end of ends) {
-      const sum = scoreTotals[lowerBound(pointFrames, end)] - scoreTotals[lowerBound(pointFrames, start)];
-      const activityDensity = sum * interval / (end - start);
-      const edgeScore = [start, end].reduce((score, frame) => score + Math.max(0, 1 - distanceToBoundary(frame) / (OUTPUT_FPS * 1.2)), 0);
-      const lengthDifference = Math.abs(end - start - preferred) / range;
-      candidates.push({start, end, score:activityDensity + .30 * edgeScore - .30 * lengthDifference});
+async function audioPlan(track, format, backgroundMusic) {
+  const wantsMix = backgroundMusic.enabled && (backgroundMusic.mode === "auto" || backgroundMusic.volume > 0);
+  if (wantsMix) {
+    if (track && !await track.canDecode()) throw new Error("원본 음성을 읽을 수 없어 배경음악을 합칠 수 없습니다.");
+    const numberOfChannels = track ? await track.getNumberOfChannels() : 2;
+    const originalRate = track ? await track.getSampleRate() : 48_000;
+    const rateOptions = [{codec:"aac",sampleRate:originalRate},{codec:"opus",sampleRate:originalRate}];
+    if (originalRate !== 48_000) rateOptions.push({codec:"opus",sampleRate:48_000});
+    for (const {codec,sampleRate} of rateOptions) {
+      if (format.getSupportedCodecs().includes(codec) && await canEncodeAudio(codec,{numberOfChannels,sampleRate,bitrate:128000})) {
+        return {mode:"mix",codec,numberOfChannels,sampleRate,backgroundMusic};
+      }
     }
+    throw new Error("이 브라우저에서는 원본 음성을 보존하며 배경음악을 내보낼 수 없습니다.");
   }
-  candidates.sort((first, second) => first.end - second.end || first.start - second.start);
-  const endFrames = candidates.map(candidate => candidate.end);
-  const predecessors = candidates.map(candidate => lowerBound(endFrames, candidate.start + 1));
-  // Choose an exact-size maximum-score set of pairwise disjoint intervals.
-  const columns = candidates.length + 1;
-  const decisions = [];
-  let previous = new Float64Array(columns);
-  for (let selected = 0; selected < count; selected++) {
-    const current = new Float64Array(columns);
-    const take = new Uint8Array(columns);
-    current[0] = -Infinity;
-    for (let index = 0; index < candidates.length; index++) {
-      const score = previous[predecessors[index]] + candidates[index].score;
-      take[index + 1] = score > current[index] ? 1 : 0;
-      current[index + 1] = take[index + 1] ? score : current[index];
-    }
-    previous = current;
-    decisions.push(take);
-  }
-  if (!Number.isFinite(previous[columns - 1])) return distributed;
-  const selected = [];
-  let column = columns - 1;
-  for (let remaining = count; remaining > 0 && column > 0;) {
-    if (decisions[remaining - 1][column]) {
-      const {start, end} = candidates[column - 1];
-      selected.push([start, end]);
-      column = predecessors[column - 1];
-      remaining--;
-    } else {
-      column--;
-    }
-  }
-  return selected.length === count ? selected.reverse() : distributed;
-}
-
-async function audioPlan(track, format) {
   if (!track) return null;
   const codec = await track.getCodec();
   const decoderConfig = await track.getDecoderConfig();
@@ -411,6 +362,67 @@ async function encodeAudio(track, outTrack, start, end) {
   }
 }
 
+async function mixClipAudio(track, outTrack, plan, start, end) {
+  const {sampleRate,numberOfChannels,backgroundMusic} = plan;
+  const totalFrames = Math.round((end - start) * sampleRate);
+  const mixer = createBackgroundMixer({trackId:backgroundMusic.track,sampleRate,channels:numberOfChannels,
+    duration:end - start,level:(backgroundMusic.mode === "auto" ? 18 : backgroundMusic.volume) / 100,
+    ducking:backgroundMusic.mode === "auto"});
+
+  async function write(planes, frames) {
+    const timestamp = mixer.samplePosition / sampleRate;
+    const output = mixer.mix(planes,frames);
+    const data = new Float32Array(frames * numberOfChannels);
+    for (const [channel, values] of output.entries()) data.set(values, channel * frames);
+    const sample = new AudioSample({data,format:"f32-planar",sampleRate,numberOfChannels,timestamp});
+    try { await outTrack.add(sample); }
+    finally { sample.close(); }
+  }
+
+  async function fill(target) {
+    const stop = Math.min(target, totalFrames);
+    while (mixer.samplePosition < stop) await write(null, Math.min(4096,stop - mixer.samplePosition));
+  }
+
+  if (track) {
+    for await (const sample of new AudioSampleSink(track).samples(start,end)) {
+      try {
+        const bounds = audioFrameBounds(sample,start,end);
+        if (!bounds) continue;
+        if (sample.numberOfChannels !== numberOfChannels) {
+          throw new Error("영상 중간에 원본 음성 형식이 바뀌어 배경음악을 합칠 수 없습니다.");
+        }
+        const [first,last] = bounds;
+        const relative = sample.timestamp - start;
+        const position = Math.max(0,Math.round((relative + first / sample.sampleRate) * sampleRate));
+        const stop = Math.min(totalFrames,Math.round((relative + last / sample.sampleRate) * sampleRate));
+        await fill(position);
+        const cursor = mixer.samplePosition;
+        const frames = stop - cursor;
+        if (frames <= 0) continue;
+        const planes = Array.from({length:numberOfChannels}, (_, channel) => {
+          const values = new Float32Array(frames);
+          if (sample.sampleRate === sampleRate && frames <= last - first - (cursor - position)) {
+            sample.copyTo(values,{format:"f32-planar",planeIndex:channel,frameOffset:first + cursor - position,frameCount:frames});
+          } else {
+            const original = new Float32Array(last - first);
+            sample.copyTo(original,{format:"f32-planar",planeIndex:channel,frameOffset:first,frameCount:original.length});
+            for (let i = 0; i < frames; i++) {
+              const offset = Math.max(0,Math.min(original.length - 1,((cursor + i) / sampleRate - relative) * sample.sampleRate - first));
+              const index = Math.floor(offset);
+              const fraction = offset - index;
+              values[i] = original[index] + ((original[index + 1] ?? original[index]) - original[index]) * fraction;
+            }
+          }
+          return values;
+        });
+        await write(planes,frames);
+      } finally { sample.close(); }
+    }
+  }
+  await fill(totalFrames);
+}
+
 async function speechAudio(track, start, end) {
   const sampleRate = await track.getSampleRate();
   const length = Math.max(1, Math.ceil((end - start) * sampleRate));
@@ -434,6 +446,19 @@ async function speechAudio(track, start, end) {
   source.connect(context.destination);
   source.start();
   return (await context.startRendering()).getChannelData(0);
+}
+
+async function scanSelectionSpeech(audio, origin, reads, strategy, language, onProgress, onWarning) {
+  if (!reads.length) return [];
+  const {transcribeClips} = await import("./caption-transcribe.mjs");
+  onProgress("scanning-speech",5);
+  const batches = await transcribeClips(reads.map(read => () => speechAudio(audio,origin + read.start,origin + read.end)),{
+    language,profile:strategy === "full" ? "quality" : "fast",onWarning,
+    onProgress({stage,progress}) {
+      if (stage === "transcribing") onProgress("scanning-speech",5 + Math.round((progress ?? 0) * .35));
+    },
+  });
+  return placeSourceSpeech(reads,batches);
 }
 
 function* ticks(start, end, step) {
@@ -465,6 +490,7 @@ async function renderClip({track, audio, plan, preset, width, height, captions, 
   try {
     const mediaAudio = audioStream && (async () => {
       if (plan.mode === "copy") await copyAudio(audio, audioStream, plan, origin + start, origin + end);
+      else if (plan.mode === "mix") await mixClipAudio(audio,audioStream,plan,origin + start,origin + end);
       else await encodeAudio(audio, audioStream, origin + start, origin + end);
       audioStream.close();
     })();
@@ -578,6 +604,7 @@ export async function prepareLocalShorts(source, {
   count, preset = "lecture", duration = 35, resolution = 720, captions = [],
   captionStyle = {}, headline = "", showHeadline, autoCaptions = false, language = "auto",
   profile = "quality", glossary = [], sourceCaptionSignature = "", minDuration, maxDuration, onProgress = () => {},
+  selectionCaptions = [], selectionStrategy = "activity", backgroundMusic,
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -605,14 +632,20 @@ export async function prepareLocalShorts(source, {
     if (!Number.isFinite(total) || total <= 0) throw new Error("영상 길이를 확인할 수 없습니다.");
     const warnings = [];
     const imported = autoCaptions && captions.length > 0 && Boolean(sourceCaptionSignature);
-    if (imported && captions.at(-1).end > total + .5) {
+    const suppliedSpeech = selectionCaptions.length ? selectionCaptions : captions;
+    const sourceSegments = captions.length ? captions : (!autoCaptions ? suppliedSpeech : []);
+    if ((imported || selectionCaptions.length) && suppliedSpeech.at(-1).end > total + .5) {
       throw new Error("SRT의 마지막 자막 시간이 원본 영상보다 길어요. 같은 원본에서 내보낸 SRT인지 확인해 주세요.");
     }
+    if (!["smart","full","activity"].includes(selectionStrategy)) throw new Error("구간 분석 방식을 확인해 주세요.");
     const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,showHeadline,
+      selectionStrategy,backgroundMusic:musicSettings(backgroundMusic),
       glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
     const sourceInfo = {duration:total,videoStart:origin,fingerprint:await sourceFingerprint(source)};
     let windows;
     let selection = "uniform";
+    let selectionDetails = [];
+    const audioDecodable = audio && await audio.canDecode();
     if (hasRange) {
       const frameCount = Math.floor(total * OUTPUT_FPS + 1e-7);
       const minFrames = minDuration * OUTPUT_FPS;
@@ -625,10 +658,23 @@ export async function prepareLocalShorts(source, {
       }
       if (available < count) warnings.push(`겹치지 않는 구간에서 ${available}개를 만들 수 있습니다. 요청은 ${count}개였습니다.`);
       const activity = await analyzeActivity(track, audio, origin, frameCount);
-      selection = activity ? "activity" : "distributed";
-      windows = planRangeWindows(frameCount, available, minFrames, maxFrames, activity)
-        .map(([start, end]) => [start / OUTPUT_FPS, end / OUTPUT_FPS]);
-      if (imported) windows = useSourceCaptionEdges(windows,captions,{minimum:minDuration,maximum:maxDuration,total});
+      let speech = suppliedSpeech;
+      if (!speech.length && audioDecodable && selectionStrategy !== "activity") {
+        const reads = planSourceSpeech(total,available,selectionStrategy,activity,OUTPUT_FPS);
+        try {
+          speech = await scanSelectionSpeech(audio,origin,reads,selectionStrategy,language,onProgress,warning => {
+            if (warning.message && !warnings.includes(warning.message)) warnings.push(warning.message);
+          });
+        } catch (error) {
+          if (error.name === "AbortError") throw error;
+          warnings.push("구간 선택용 대사를 인식하지 못해 장면과 소리를 비교했어요.");
+        }
+      }
+      onProgress("select", 44);
+      const picked = selectHighlights({duration:total,count:available,minDuration,maxDuration,cues:speech,activity,fps:OUTPUT_FPS});
+      windows = picked.windows;
+      selectionDetails = picked.details;
+      selection = picked.mode === "uniform" ? "distributed" : picked.mode;
     } else {
       windows = planWindows(total, count, duration);
     }
@@ -637,12 +683,13 @@ export async function prepareLocalShorts(source, {
     let actualProfile = imported ? "imported" : profile;
     let recognitionFailed = false;
     const waveforms = [];
-    const audioDecodable = audio && await audio.canDecode();
-    if ((autoCaptions || automaticHeadline) && !captions.length && audioDecodable) {
-      onProgress("transcribing", 8);
+    if ((autoCaptions || automaticHeadline) && !sourceSegments.length && audioDecodable) {
+      const begin = hasRange ? 45 : 8;
+      const availableProgress = 97 - begin;
+      onProgress("transcribing", begin);
       try {
         const {transcribeClips} = await import("./caption-transcribe.mjs");
-        let progressBar = 8;
+        let progressBar = begin;
         recognized = await transcribeClips(windows.map(([start,end],index) => async () => {
           const pcm = await speechAudio(audio,origin + start,origin + end);
           if (autoCaptions) waveforms[index] = waveformPeaks(pcm);
@@ -655,10 +702,11 @@ export async function prepareLocalShorts(source, {
             if (warning.code === "asr-profile-downgrade") onProgress("transcribing-fallback",progressBar);
           },
           onProgress: ({stage, progress}) => {
-            const percent = progress ?? 0;
-            const advancing = stage === "detecting-speech" ? 8 + .08 * percent
-              : stage === "loading-model" ? 16 + .26 * percent
-              : stage === "transcribing" ? 42 + .55 * percent : progressBar;
+            const percent = (progress ?? 0) / 100;
+            const weight = stage === "detecting-speech" ? .08 * percent
+              : stage === "loading-model" ? .08 + .32 * percent
+              : stage === "transcribing" ? .4 + .6 * percent : 0;
+            const advancing = begin + availableProgress * weight;
             progressBar = Math.max(progressBar, Math.round(advancing));
             onProgress("transcribing", progressBar);
           },
@@ -700,7 +748,7 @@ export async function prepareLocalShorts(source, {
     }
     const clips = windows.map(([start,end],index) => {
       const number = String(index + 1).padStart(2, "0");
-      const segments = recognized[index] || captions.filter(cue => cue.end > start && cue.start < end)
+      const segments = recognized[index] || sourceSegments.filter(cue => cue.end > start && cue.start < end)
         .map(cue => {
           const clipped = cue.start < start - 1 / OUTPUT_FPS || cue.end > end + 1 / OUTPUT_FPS;
           return {...cue,clipped,start:Math.max(0,cue.start - start),end:Math.min(end,cue.end) - start,
@@ -727,6 +775,7 @@ export async function prepareLocalShorts(source, {
       }));
       const audioStatus = cues.length ? "captioned" : imported ? "srt-gap" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
       return {id:`clip-${number}`,start,end,title,headlineMode,headlineEvidence:picked?.evidence ?? null,
+        selectionReason:selectionReasons[selectionDetails[index]?.reason] || "",
         cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
     });
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
@@ -814,8 +863,8 @@ export async function renderDraftShorts(source, revision, {requireReview = true,
     const origin = await track.getFirstTimestamp();
     const total = await track.computeDuration() - origin;
     if (Math.abs(total - draft.source.duration) > 1 / OUTPUT_FPS) throw new Error("원본 길이가 검수본과 다릅니다.");
-    const plan = await audioPlan(audio,new Mp4OutputFormat());
-    for (const [index,{start,end,title}] of clips.entries()) {
+    const plan = await audioPlan(audio,new Mp4OutputFormat(),musicSettings(draft.settings.backgroundMusic));
+    for (const [index,{start,end,title,selectionReason}] of clips.entries()) {
       const number = String(index + 1).padStart(2,"0");
       const captions = approved[index];
       const headline = String(title || "").replace(/\s+/gu," ").trim().slice(0,110);
@@ -824,7 +873,7 @@ export async function renderDraftShorts(source, revision, {requireReview = true,
         onProgress: progress => onProgress("rendering",Math.min(99,Math.ceil((index + progress) / clips.length * 99))),
       });
       const srt = captions.length ? new Blob([approvedSrt(captions)],{type:"application/x-subrip;charset=utf-8"}) : null;
-      result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`});
+      result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`,selectionReason});
       result.captions ||= Boolean(srt);
     }
     onProgress("done",100);

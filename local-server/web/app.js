@@ -98,6 +98,7 @@ const view = Object.fromEntries([
   "source-drop", "source-pick", "source-remove", "sample-pick", "picked-file", "picked-name",
   "picked-size", "clip-count", "count-down", "count-up", "captions", "caption-options", "caption-details",
   "duration-min", "duration-max",
+  "bgm-enabled", "bgm-controls", "bgm-track", "bgm-mode", "bgm-volume", "bgm-volume-value",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
   "audio-language", "caption-reset", "caption-fit-status", "video-headline", "form-error", "generate", "generate-label",
@@ -505,6 +506,11 @@ function updateCount() {
   view["count-up"].disabled = count === maxCount;
   view["generate-label"].textContent = state.busy ? "쇼츠 생성 중" :
     count === null ? "쇼츠 만들기" : count > 0 && view.captions.checked ? `쇼츠 ${count}개 자막 초안 만들기` : `쇼츠 ${count}개 만들기`;
+}
+
+function updateBackgroundMusic() {
+  view["bgm-controls"].hidden = !view["bgm-enabled"].checked;
+  view["bgm-volume-value"].value = `${view["bgm-volume"].value}%`;
 }
 
 function nudgeCount(amount) {
@@ -1083,6 +1089,10 @@ async function submitJob(event) {
     caption_highlight: view["caption-highlight"].checked,
     language: view["audio-language"].value,
     asr_profile: view["asr-profile"].value,
+    bgm_enabled: view["bgm-enabled"].checked,
+    bgm_track: view["bgm-track"].value,
+    bgm_mode: view["bgm-mode"].value,
+    bgm_volume: view["bgm-volume"].value,
   });
   if (durationRange) {
     query.set("duration_min", durationRange.minDuration);
@@ -1135,6 +1145,13 @@ async function resumeLastJob() {
       view["duration-min"].value = job.duration_min;
       view["duration-max"].value = job.duration_max;
     }
+    if (job.backgroundMusic) {
+      view["bgm-enabled"].checked = job.backgroundMusic.enabled === true;
+      view["bgm-track"].value = job.backgroundMusic.track;
+      view["bgm-mode"].value = job.backgroundMusic.mode;
+      view["bgm-volume"].value = job.backgroundMusic.volume;
+      updateBackgroundMusic();
+    }
     if (!["completed", "succeeded", "done"].includes(statusOf(job))) showPreparing();
     await followJob(job);
   } catch (error) {
@@ -1156,6 +1173,8 @@ function syncNav() {
 
 initGallery();
 initSource();
+view["bgm-enabled"].addEventListener("change", updateBackgroundMusic);
+view["bgm-volume"].addEventListener("input", updateBackgroundMusic);
 view["count-down"].addEventListener("click", () => nudgeCount(-1));
 view["count-up"].addEventListener("click", () => nudgeCount(1));
 view["clip-count"].addEventListener("input", () => {

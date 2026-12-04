@@ -769,6 +769,12 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     ui["caption-profile"].textContent = profileLabel;
     ui["caption-profile"].hidden = !profileLabel;
     ui["clip-time"].textContent = `원본 ${timeCode(clip.start)} – ${timeCode(clip.end)}`;
+    const selection = ui["selection-reason"];
+    if (selection) {
+      const reason = typeof clip.selectionReason === "string" ? clip.selectionReason.trim() : "";
+      selection.textContent = reason ? `선정 이유 · ${reason}` : "";
+      selection.hidden = !reason;
+    }
     ui.seek.max = clipDuration(clip);
     renderHeadline(clip);
     seekTo(0);

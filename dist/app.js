@@ -75,6 +75,7 @@ const stages = {
   queued: "작업 대기 중",
   probe: "원본 영상 확인 중",
   analyzing: "원본 영상 확인 중",
+  "scanning-speech": "구간 선별을 위해 대사 확인 중",
   transcribe: "음성 인식 중",
   transcribing: "음성 인식 중",
   "transcribing-fallback": "빠른 모델로 바꿔 음성 인식 중",
@@ -99,7 +100,9 @@ const view = Object.fromEntries([
   "source-srt-tools", "source-srt-status", "source-srt-input", "source-srt-pick", "source-srt-remove",
   "picked-size", "clip-count", "count-down", "count-up", "captions", "caption-options", "caption-details",
   "caption-toggle-label", "caption-source-note",
-  "duration-min", "duration-max",
+  "duration-min", "duration-max", "selection-strategy",
+  "bgm-options", "bgm-enabled", "bgm-controls", "bgm-track", "bgm-mode", "bgm-volume-wrap",
+  "bgm-volume", "bgm-volume-value", "bgm-preview", "bgm-preview-audio",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
   "audio-language", "caption-profile", "caption-glossary", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
@@ -146,6 +149,8 @@ let unloadGuardActive = false;
 let displayedResultWarnings = [];
 let pendingReview = null;
 let sourcePreviewUrl = "";
+let musicPreviewUrl = "";
+let musicPreviewRequest = 0;
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -490,6 +495,7 @@ function setSourceMode(mode) {
   if (!editing) {
     state.sampleController?.abort();
     view["source-preview-video"]?.pause();
+    stopMusicPreview();
   }
   view["youtube-url"].removeAttribute("aria-invalid");
   setError("");
@@ -770,6 +776,8 @@ function setBusy(busy) {
   view["job-fields"].disabled = busy;
   view["source-options"].disabled = busy;
   view["caption-options"].disabled = busy;
+  view["bgm-options"].disabled = busy;
+  if (busy) stopMusicPreview();
   updateHistoryAvailability();
   syncUnloadGuard();
   updateCount();
@@ -830,6 +838,13 @@ function editingSettings() {
     headline: view["video-headline"].value.trim(),
     showHeadline: view["show-headline"].checked,
     autoCaptions,
+    selectionStrategy: view["selection-strategy"].value,
+    backgroundMusic: {
+      enabled: view["bgm-enabled"].checked,
+      track: view["bgm-track"].value,
+      mode: view["bgm-mode"].value,
+      volume: Number(view["bgm-volume"].value),
+    },
     glossary,
     language: view["audio-language"].value || "auto",
     profile: view["caption-profile"].value,
@@ -842,6 +857,46 @@ function editingSettings() {
       accent: state.accent,
     },
   };
+}
+
+function updateMusicOptions() {
+  view["bgm-controls"].hidden = !view["bgm-enabled"].checked;
+  view["bgm-volume-wrap"].hidden = view["bgm-mode"].value !== "manual";
+  view["bgm-volume-value"].textContent = `${view["bgm-volume"].value}%`;
+}
+
+function stopMusicPreview() {
+  musicPreviewRequest++;
+  const audio = view["bgm-preview-audio"];
+  if (musicPreviewUrl) {
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    URL.revokeObjectURL(musicPreviewUrl);
+    musicPreviewUrl = "";
+  }
+  audio.hidden = true;
+  view["bgm-preview"].disabled = false;
+}
+
+async function playMusicPreview() {
+  stopMusicPreview();
+  const request = musicPreviewRequest;
+  const button = view["bgm-preview"];
+  const audio = view["bgm-preview-audio"];
+  button.disabled = true;
+  try {
+    const {createBackgroundMusicPreview} = await import("./background-music.mjs");
+    if (request !== musicPreviewRequest) return;
+    musicPreviewUrl = URL.createObjectURL(createBackgroundMusicPreview(view["bgm-track"].value));
+    audio.src = musicPreviewUrl;
+    audio.hidden = false;
+    await audio.play().catch(() => {});
+  } catch {
+    if (request === musicPreviewRequest) setError("지금은 배경음악을 미리 들을 수 없어요.");
+  } finally {
+    if (request === musicPreviewRequest) button.disabled = false;
+  }
 }
 
 async function copyYoutubeOriginalRequest(youtubeUrl) {
@@ -956,6 +1011,7 @@ function resultCard(clip, index) {
   if (Number.isFinite(clip.start) && Number.isFinite(clip.end)) {
     info.append(element("p", "result-time", `원본 ${formatTime(clip.start)} – ${formatTime(clip.end)} · ${Math.round(clip.duration || clip.end - clip.start)}초`));
   }
+  if (clip.selectionReason) info.append(element("p", "result-time", clip.selectionReason));
   const links = element("div", "result-actions");
   links.append(makeDownload("MP4 다운로드", url, clip.filename));
   if (clip.srt) links.append(makeDownload("SRT 다운로드", objectUrl(clip.srt), clip.filename.replace(/\.mp4$/i, ".srt")));
@@ -1277,11 +1333,18 @@ function restoreDraftSettings(options, preset) {
     "video-headline": options.headline, "audio-language": options.language, "caption-profile": options.profile,
     "caption-glossary": Array.isArray(options.glossary) ? options.glossary.join(", ") : "",
     "caption-position": style.position, "caption-font": style.font, "caption-size": style.size, "caption-style": style.style,
+    "selection-strategy": options.selectionStrategy ?? "smart",
+    "bgm-track": options.backgroundMusic?.track ?? "calm-keys",
+    "bgm-mode": options.backgroundMusic?.mode ?? "auto",
+    "bgm-volume": options.backgroundMusic?.volume ?? 18,
   };
   for (const [key, value] of Object.entries(values)) view[key].value = value ?? "";
   view["show-headline"].checked = options.showHeadline;
   view.captions.checked = options.autoCaptions;
   view["caption-highlight"].checked = style.highlight;
+  view["bgm-enabled"].checked = Boolean(options.backgroundMusic?.enabled);
+  stopMusicPreview();
+  updateMusicOptions();
   updateCaptionStyle();
 }
 
@@ -1354,6 +1417,10 @@ async function submitJob(event) {
   const edits = editingSettings();
   const srtFile = state.sourceSrt;
   const sourceSrt = edits.autoCaptions ? srtFile : null;
+  const captionInputs = {
+    ...(srtFile ? {selectionCaptions:srtFile.cues} : {}),
+    ...(sourceSrt ? {captions:sourceSrt.cues} : {}),
+  };
   if (srtFile) edits.glossary = [];
   if (edits.glossary.length > 20) {
     view["caption-details"].open = true;
@@ -1390,7 +1457,7 @@ async function submitJob(event) {
     const renderer = await import("./browser-render.js");
     if (options.autoCaptions) {
       const draft = await renderer.prepareBrowserClips(source, {
-        ...options, ...(sourceSrt ? {captions:sourceSrt.cues} : {}), onProgress:progress,
+        ...options, ...captionInputs, onProgress:progress,
       });
       if (!draft.clips.length) {
         progress("done", 100);
@@ -1400,7 +1467,7 @@ async function submitJob(event) {
       await openCaptionDraft(source, renderer, draft, options);
       return;
     }
-    const result = await renderer.renderBrowserClips(source, {...options, onProgress: progress});
+    const result = await renderer.renderBrowserClips(source, {...options, ...captionInputs, onProgress:progress});
     progress("done", 100);
     showCompletedResult({ ...result, name: source.name, count });
   } catch (error) {
@@ -1449,6 +1516,15 @@ view["result-restore-input"]?.addEventListener("change", ({target}) => {
   void openResultBackup(file);
 });
 view.captions.addEventListener("change", updateCount);
+view["bgm-enabled"].addEventListener("change", () => {
+  if (!view["bgm-enabled"].checked) stopMusicPreview();
+  updateMusicOptions();
+});
+view["bgm-track"].addEventListener("change", stopMusicPreview);
+view["bgm-mode"].addEventListener("change", updateMusicOptions);
+view["bgm-volume"].addEventListener("input", updateMusicOptions);
+view["bgm-preview"].addEventListener("click", playMusicPreview);
+updateMusicOptions();
 view["show-headline"].addEventListener("change", updateFormats);
 view["video-headline"].addEventListener("input", updateFormats);
 view["caption-glossary"].addEventListener("input", () => {
