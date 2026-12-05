@@ -833,7 +833,7 @@ export async function recheckLocalCaption(source,draft,clip,cue,{onProgress,sign
 }
 
 /** Render a saved caption revision. The approved path reads no speech-model output. */
-export async function renderDraftShorts(source, revision, {requireReview = true, onProgress = () => {}} = {}) {
+export async function renderDraftShorts(source, revision, {requireReview = true, includeRevision = false, onProgress = () => {}} = {}) {
   const draft = structuredClone(revision);
   if (draft?.schemaVersion !== 1 || !Array.isArray(draft.clips) || draft.clips.length > 20) {
     throw new Error("자막 검수본을 다시 열어 주세요.");
@@ -889,6 +889,7 @@ export async function renderDraftShorts(source, revision, {requireReview = true,
       result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`,selectionReason});
       result.captions ||= Boolean(srt);
     }
+    if (includeRevision) result.editRevision = draft;
     onProgress("done",100);
     return result;
   } finally {
@@ -904,5 +905,6 @@ export async function renderLocalShorts(source, options = {}) {
     return draft;
   }
   if (options.autoCaptions && draft.captionProfile === "unavailable") throw new Error(draft.warnings.at(-1));
-  return renderDraftShorts(source,draft,{requireReview:false,onProgress:(stage,percent) => update(stage,40 + Math.floor(percent * .6))});
+  return renderDraftShorts(source,draft,{requireReview:false,includeRevision:options.includeRevision,
+    onProgress:(stage,percent) => update(stage,40 + Math.floor(percent * .6))});
 }

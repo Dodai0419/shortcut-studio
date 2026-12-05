@@ -111,6 +111,7 @@ const view = Object.fromEntries([
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
   "result-history-picker", "result-history-select", "result-history-count", "result-storage-status",
   "result-backup", "result-backup-download", "result-restore", "result-restore-input",
+  "result-reexport", "result-reexport-input", "result-reexport-help",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
@@ -1043,7 +1044,7 @@ function resultCard(clip, index) {
   return card;
 }
 
-for (const link of document.querySelectorAll("#samples .result-actions a[download]")) {
+for (const link of document.querySelectorAll('#samples .result-actions a[download$=".mp4" i]')) {
   link.parentElement.after(videoSaveOptions(null, link.href, link.download));
 }
 
@@ -1065,6 +1066,12 @@ function updateHistoryAvailability() {
   if (backup) backup.disabled = !displayedResult?.clips?.length || preparingBackup;
   const restore = view["result-restore"];
   if (restore) restore.disabled = state.busy || restoringResult;
+  const reexport = view["result-reexport"];
+  if (reexport) {
+    reexport.hidden = !displayedResult?.editRevision;
+    reexport.disabled = state.busy || restoringResult;
+    view["result-reexport-help"].hidden = reexport.hidden;
+  }
 }
 
 function renderResultHistory() {
@@ -1202,6 +1209,28 @@ function showCompletedResult(job) {
   void storeAndShowResult(result);
 }
 
+async function reexportResult(source) {
+  const previous = displayedResult;
+  if (!source || !previous?.editRevision || state.busy || restoringResult) return;
+  setBusy(true);
+  setStorageStatus("같은 원본인지 확인하고 있어요.");
+  try {
+    const renderer = await import("./browser-render.js");
+    const result = await renderer.renderBrowserDraft(source,previous.editRevision,{
+      requireReview:previous.reviewed === true,
+      includeRevision:true,
+      onProgress(stage,percent) {
+        if (stage === "rendering") setStorageStatus(`최신 배치로 MP4 만드는 중 · ${Math.round(percent)}%`);
+      },
+    });
+    showCompletedResult({...result,name:previous.name,count:previous.count});
+  } catch (error) {
+    setStorageStatus(error.message || "MP4를 다시 만들지 못했어요.", true);
+  } finally {
+    setBusy(false);
+  }
+}
+
 function storeAndShowResult(result, imported = false) {
   sessionResults.set(result.id, result);
   showResults(result);
@@ -1318,6 +1347,7 @@ async function openCaptionDraft(source, renderer, draft, options) {
     setBusy(true);
     try {
       const result = await renderer.renderReviewedClips(source, approvedDraft, {
+        includeRevision:true,
         onProgress(stage, percent) {
           progress(stage, percent);
           reviewProgress(stages[stage] || "쇼츠 편집 중", percent);
@@ -1385,12 +1415,6 @@ async function restoreSavedDraft() {
     const preset = presets.find(item => item.id === saved?.options?.preset);
     if (!preset) {
       setError("이 원본 파일에 저장한 검토본이 없어요.");
-      return;
-    }
-    if ((saved.options.sourceCaptionSignature || "") !== (state.sourceSrt?.signature || "")) {
-      setError(saved.options.sourceCaptionSignature
-        ? "저장할 때 사용한 원본 SRT를 다시 선택한 뒤 검토본을 열어 주세요."
-        : "이 검토본은 음성 인식으로 만들었어요. 원본 SRT를 제거한 뒤 열거나 새 초안을 만들어 주세요.");
       return;
     }
     restoreDraftSettings(saved.options, preset);
@@ -1490,7 +1514,7 @@ async function submitJob(event) {
       await openCaptionDraft(source, renderer, draft, options);
       return;
     }
-    const result = await renderer.renderBrowserClips(source, {...options, ...captionInputs, onProgress:progress});
+    const result = await renderer.renderBrowserClips(source, {...options, ...captionInputs, includeRevision:true, onProgress:progress});
     progress("done", 100);
     showCompletedResult({ ...result, name: source.name, count });
   } catch (error) {
@@ -1537,6 +1561,12 @@ view["result-restore-input"]?.addEventListener("change", ({target}) => {
   const file = target.files?.[0];
   target.value = "";
   void openResultBackup(file);
+});
+view["result-reexport"]?.addEventListener("click", () => view["result-reexport-input"].click());
+view["result-reexport-input"]?.addEventListener("change", ({target}) => {
+  const file = target.files?.[0];
+  target.value = "";
+  void reexportResult(file);
 });
 view.captions.addEventListener("change", updateCount);
 view["bgm-enabled"].addEventListener("change", () => {

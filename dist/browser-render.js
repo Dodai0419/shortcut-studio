@@ -28,10 +28,12 @@ export async function prepareBrowserClips(file, options = {}) {
 }
 
 /** Use the approved revision for both captions burned into the MP4 and the SRT file. */
-export async function renderReviewedClips(file,draft,{onProgress} = {}) {
+export async function renderBrowserDraft(file,draft,options = {}) {
   if (draft?.clips?.length) checkFile(file);
-  return asBrowserResult(await renderDraftShorts(file,draft,{onProgress}));
+  return asBrowserResult(await renderDraftShorts(file,draft,options));
 }
+
+export {renderBrowserDraft as renderReviewedClips};
 
 /** Compatible fast path for jobs that do not request caption review. */
 export async function renderBrowserClips(file,options = {}) {

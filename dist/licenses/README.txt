@@ -30,6 +30,9 @@ Pretendard Variable 1.3.9 — SIL Open Font License 1.1
 https://github.com/orioncactus/pretendard
 
 샘플 쇼츠
+한국어 생성 샘플 — 아래 Zeroth-Korean 음성의 112_003_1040, 112_003_2713 구간에서 세로 영상과 자막을 만들었습니다. 강의 샘플에는 자체 제작 연주곡을 추가했습니다.
+
+이전 샘플 쇼츠
 Big Buck Bunny Trailer © Blender Foundation — CC BY 3.0
 원본 영상에서 구간을 선택하고 세로 화면으로 재편집했습니다.
 https://commons.wikimedia.org/wiki/File:Big_Buck_Bunny_Trailer_1080p.ogv

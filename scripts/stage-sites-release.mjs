@@ -31,4 +31,6 @@ const runtime = (await readdir(source, { withFileTypes: true }))
   .filter(entry => entry.isFile() && /\.(?:js|mjs|css)$/u.test(entry.name));
 await Promise.all(runtime.map(({ name }) => cp(join(source, name), join(target, name))));
 await cp(join(source, "vendor"), join(target, "vendor"), { recursive: true });
+// New sample paths are additive. Open tabs can still use their prior MP4s.
+await cp(join(source, "assets", "samples"), join(site, "assets", "samples"), {recursive:true, force:false});
 await Promise.all(entryPoints.map((file, index) => writeFile(join(site, file), pages[index])));

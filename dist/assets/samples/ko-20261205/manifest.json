@@ -1,0 +1,156 @@
+{
+  "source": "dist/assets/sample-ko.mp4",
+  "source_sha256": "0c28a2ebf153811f237856aef02993f9ec87adbd50367df4becd919a5f4b55fe",
+  "source_license": "Zeroth-Korean, Zeroth Project (Lucas Jo, Wonkyum Lee), CC BY 4.0",
+  "source_attribution_url": "https://www.openslr.org/40/",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "source_visual": "Generated stills from the existing repository sample, in a 16:9 video",
+  "source_modifications": "Editorial time selection, normalized Korean subtitle spacing and punctuation, portrait composition and Korean subtitles burned in using the public reviewed browser renderer. The lecture added the bundled calm-keys instrumental with automatic speech ducking.",
+  "container_compatibility": "If Chromium used Opus for newly mixed audio, converted that track to AAC with FFmpeg for gallery playback compatibility. H.264 video packets and subtitle positions were copied unchanged.",
+  "renderer_commit": "6f377c1624075c857297c979b28da1c3700c4796",
+  "caption_provenance": "Exact Zeroth-Korean transcripts matched to the bundled audio by waveform correlation. Cue boundaries follow local speech alignment estimates and carry no individual word timings.",
+  "samples": [
+    {
+      "name": "ko-lecture",
+      "preset": "lecture",
+      "label": "강의·교육",
+      "list_title": "새 습관이 자리 잡기까지",
+      "title": "새 습관이 자리 잡기까지 수 주에서 수개월",
+      "utterance": "112_003_1040",
+      "start": 1.1,
+      "end": 10.1,
+      "bgm": true,
+      "style": "boxed",
+      "duration": 9,
+      "size_px": [
+        720,
+        1280
+      ],
+      "fps": 30,
+      "caption_anchor": 0.6153645833333333,
+      "source_caption_cues": [
+        {
+          "start": 1.34,
+          "end": 4.18,
+          "text": "새로 길들이기 시작한\n유익한 습관이"
+        },
+        {
+          "start": 4.18,
+          "end": 6.87,
+          "text": "정착되기까지는\n보통 시간이 걸리는데"
+        },
+        {
+          "start": 6.87,
+          "end": 9.78,
+          "text": "수 주에서 수개월이\n걸리기도 합니다."
+        }
+      ],
+      "clip_caption_cues": [
+        {
+          "start": 0.24,
+          "end": 3.08,
+          "text": "새로 길들이기 시작한\n유익한 습관이"
+        },
+        {
+          "start": 3.08,
+          "end": 5.77,
+          "text": "정착되기까지는\n보통 시간이 걸리는데"
+        },
+        {
+          "start": 5.77,
+          "end": 8.68,
+          "text": "수 주에서 수개월이\n걸리기도 합니다."
+        }
+      ],
+      "source_audio_waveform_match": 0.963239,
+      "export_speech_waveform_similarity": 0.974121,
+      "audio_mux_duration": 9.013,
+      "original_audio_codec": "opus",
+      "audio_alignment_lag_seconds": 0.021,
+      "bgm_track": "calm-keys",
+      "files": {
+        "mp4": {
+          "name": "ko-lecture.mp4",
+          "sha256": "bdef47d48e71c6aa480c8e08417c4092c39343c3723a32fdca176ac145e307b7",
+          "size_bytes": 377518
+        },
+        "jpg": {
+          "name": "ko-lecture.jpg",
+          "sha256": "88e35148c44056f994efee18e377f6fa0c1857ec1dcf92e3c91a105d5e3154cb",
+          "size_bytes": 55149
+        },
+        "srt": {
+          "name": "ko-lecture.srt",
+          "sha256": "d338f3cdab13326b749bc41b43e1c17ddb3f0b7cdc16baf990561b230d45252b",
+          "size_bytes": 251
+        }
+      }
+    },
+    {
+      "name": "ko-creator",
+      "preset": "creator",
+      "label": "크리에이터",
+      "list_title": "학교 시설 관리 사례",
+      "title": "",
+      "utterance": "112_003_2713",
+      "start": 50.666666666666664,
+      "end": 58.9,
+      "bgm": false,
+      "style": "outline",
+      "duration": 8.233333,
+      "size_px": [
+        720,
+        1280
+      ],
+      "fps": 30,
+      "caption_anchor": 0.6458333333333334,
+      "source_caption_cues": [
+        {
+          "start": 50.84,
+          "end": 55.02,
+          "text": "학교는 시설 관리에 따르는\n잡다한 업무가 없어지고,"
+        },
+        {
+          "start": 55.02,
+          "end": 58.61,
+          "text": "사업자는 일정 기간\n수익을 보장받을 수 있었다."
+        }
+      ],
+      "clip_caption_cues": [
+        {
+          "start": 0.173333,
+          "end": 4.353333,
+          "text": "학교는 시설 관리에 따르는\n잡다한 업무가 없어지고,"
+        },
+        {
+          "start": 4.353333,
+          "end": 7.943333,
+          "text": "사업자는 일정 기간\n수익을 보장받을 수 있었다."
+        }
+      ],
+      "source_audio_waveform_match": 0.971648,
+      "export_speech_waveform_similarity": 0.976448,
+      "audio_mux_duration": 8.213333,
+      "original_audio_codec": "aac",
+      "audio_alignment_lag_seconds": 0.021,
+      "bgm_track": null,
+      "files": {
+        "mp4": {
+          "name": "ko-creator.mp4",
+          "sha256": "c6c4f06ca1a7211be28b702fdf02ea43d5e0034e7e6688dd050f4cd82e645849",
+          "size_bytes": 488762
+        },
+        "jpg": {
+          "name": "ko-creator.jpg",
+          "sha256": "8e26bfbc6ced3b451b987290589e73bcf81fa7350761e5bc012754abc7286501",
+          "size_bytes": 69914
+        },
+        "srt": {
+          "name": "ko-creator.srt",
+          "sha256": "5e8d5617fbdac7635902f959d3cddc74fcd16d2256c58ad2d72d05bfc9f2c23e",
+          "size_bytes": 201
+        }
+      }
+    }
+  ]
+}
