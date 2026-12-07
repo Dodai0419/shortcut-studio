@@ -93,6 +93,7 @@ def parse_settings(query):
     appearance = choices(query, "caption_style", "outline", {"outline", "boxed"})
     headline = " ".join(query.get("headline", [""])[0].split())[:110]
     headline_mode = choices(query, "headline_mode", "legacy", {"legacy", "automatic", "manual", "none", "disabled"})
+    headline_provider = choices(query, "headline_provider", "false", {"true", "false"}) == "true"
     glossary = query.get("glossary", [""])[0].strip()
     if len(glossary) > 700:
         raise JobError("확인할 이름이나 용어는 700자 이내로 입력해 주세요.")
@@ -103,6 +104,7 @@ def parse_settings(query):
         "captions": choices(query, "captions", "true", {"true", "false"}) == "true",
         "headline": headline or None,
         "headline_mode": None if headline_mode == "legacy" else headline_mode,
+        "headline_provider": headline_provider,
         "language": None if language == "auto" else language,
         "asr_profile": choices(query, "asr_profile", "standard", {"standard", "quality"}),
         "glossary": glossary or None,
@@ -144,7 +146,7 @@ def _cue_signature(cues):
                                      ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def _draft_headline(clip, cues):
+def _draft_headline(clip, cues, provider=None):
     from pipeline import _speech_segments, select_headline
 
     offset = clip["start"]
@@ -153,14 +155,15 @@ def _draft_headline(clip, cues):
                               for word in cue.get("words", []) if word.get("start") is not None and word.get("end") is not None]}
                    for cue in cues]
     segments = _speech_segments(source_cues, clip["end"])
-    proposal = select_headline(segments, clip["start"], clip["end"], transcript_revision=clip.get("usesTranscriptRevision"))
+    proposal = select_headline(segments, clip["start"], clip["end"], transcript_revision=clip.get("usesTranscriptRevision"),
+                               provider=provider)
     proposal["headlineRevision"] = (clip.get("headlineState") or {}).get("headlineRevision", 0) + 1
     proposal["clipRevision"] = clip.get("clipRevision", 1)
     proposal["captionRevision"] = 1 + int(_cue_signature(cues) != _cue_signature(clip["cues"]))
     return proposal
 
 
-def approved_clips(proposed, draft, *, propose_title=False):
+def approved_clips(proposed, draft, *, propose_title=False, provider=None, read_headline_proposal=None):
     if not isinstance(proposed, list) or len(proposed) != len(draft):
         raise JobError("검수할 쇼츠 목록이 바뀌었습니다. 작업을 다시 열어 주세요.")
     result = []
@@ -223,10 +226,16 @@ def approved_clips(proposed, draft, *, propose_title=False):
             signature = _cue_signature(normalized)
             changed = signature != _cue_signature(original["cues"])
             if propose_title:
-                new_state = _draft_headline(original, normalized)
+                new_state = _draft_headline(original, normalized, provider)
                 new_state["signature"] = signature
             elif mode == "automatic" and (changed or incoming.get("headlineRefresh")):
-                new_state = _draft_headline(original, normalized)
+                proposal_id = incoming.get("headlineProposalId")
+                if proposal_id is None:
+                    new_state = _draft_headline(original, normalized)
+                else:
+                    new_state = read_headline_proposal(original["id"], proposal_id) if read_headline_proposal else None
+                    if not new_state or new_state.get("signature") != signature:
+                        raise JobError("제목 제안이 바뀌었습니다. 현재 자막으로 다시 제안해 주세요.", 409)
                 if incoming.get("headlineRefresh") != signature or title != new_state["text"]:
                     raise JobError("자막이 바뀌었습니다. 현재 자막으로 제목을 다시 제안하거나 직접 입력해 주세요.", 409)
             elif mode == "automatic":
@@ -238,6 +247,8 @@ def approved_clips(proposed, draft, *, propose_title=False):
                              "captionRevision": 1 + int(changed), "stale": False,
                              "headlineRevision": original_state.get("headlineRevision", 0) + int(mode != original_state["mode"] or
                                                                                                 title != original_state["text"])}
+                for key in ("method", "provider", "proposalId", "signature"):
+                    new_state.pop(key, None)
             headline = new_state["text"]
             title = headline or original.get("displayName") or (original["title"] if not original.get("headline") else "")
             result.append({**original, "title": title, "headline": headline, "headlineState": new_state,
@@ -348,6 +359,19 @@ class Jobs:
         except FileNotFoundError:
             raise JobError("자막 초안을 찾을 수 없습니다.", 404) from None
 
+    def read_headline_proposal(self, job_id, draft_revision, clip_id, proposal_id):
+        if (not re.fullmatch(r"clip-[0-9]{2}", clip_id) or not isinstance(proposal_id, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", proposal_id)):
+            return None
+        try:
+            saved = json.loads((JOB_ROOT / job_id / f"{clip_id}-headline.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        state = saved.get("state")
+        if saved.get("draftRevision") == draft_revision and state and state.get("proposalId") == proposal_id:
+            return state
+        return None
+
     def transcript_source(self, owner, job_id):
         if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{32}", job_id):
             raise JobError("원본 업로드 작업을 확인해 주세요.", 404)
@@ -451,7 +475,7 @@ class Jobs:
             if not handed_off:
                 self.capacity.release()
 
-    def submit_approval(self, job_id, payload):
+    def submit_approval(self, job_id, payload, owner=None):
         with self.lock:
             state = self.read(job_id)
             if not state or state["status"] != "review":
@@ -459,11 +483,22 @@ class Jobs:
             draft = self.read_draft(job_id)
             if not isinstance(payload, dict) or payload.get("revision") != draft["revision"]:
                 raise JobError("초안이 바뀌었습니다. 검수 화면을 다시 열어 주세요.", 409)
-            confirmed = approved_clips(payload.get("clips"), draft["result"]["clips"])
+            confirmed = approved_clips(payload.get("clips"), draft["result"]["clips"], read_headline_proposal=lambda clip, proposal:
+                                       self.read_headline_proposal(job_id, draft["revision"], clip, proposal))
+            alignment = None
+            if payload.get("alignment") is not None:
+                from alignment_review import apply_review_alignment
+
+                source = JOB_ROOT / job_id / draft["source_path"]
+                with self.transcripts.lock:
+                    alignment = apply_review_alignment(payload["alignment"], draft, confirmed,
+                                                       store=self.transcripts, owner=owner, source=source)
             if not self.capacity.acquire(blocking=False):
                 raise JobError("대기 중인 작업이 많습니다. 잠시 후 다시 시도해 주세요.", 429)
             try:
                 receipt = {"revision": secrets.token_hex(16), "draft": draft["revision"], "clips": confirmed}
+                if alignment:
+                    receipt["wordAlignment"] = alignment
                 write_json(JOB_ROOT / job_id / f"approved-{receipt['revision']}.json", receipt)
                 next_state = self.update_locked(job_id, status="queued", stage="queued", error=None, progress=0)
                 self.worker.submit(self.render_approval, job_id, draft, receipt)
@@ -489,6 +524,8 @@ class Jobs:
             if isinstance(result.get("source"), dict):
                 result["source"].pop("path", None)
             result["transcript"] = draft["result"].get("transcript")
+            if receipt.get("wordAlignment"):
+                result["wordAlignment"] = receipt["wordAlignment"]
             self.update(job_id, **result, reviewed=True, approved_revision=receipt["revision"],
                         status="completed", stage="done", progress=100)
             try:
@@ -606,8 +643,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = unquote(urlsplit(self.path).path)
             if path == "/api/health":
+                from headline_provider import configured_endpoint
+
                 self.reply_json({"status": "ok", "max_upload_bytes": MAX_UPLOAD, "max_clips": 20,
                                  "korean_quality_model": bool(os.environ.get("SHORTS_WHISPER_KOREAN_QUALITY_MODEL")),
+                                 "word_alignment": bool(os.environ.get("SHORTS_WHISPERX_KOREAN_MODEL")),
+                                 "headline_provider": configured_endpoint() is not None,
                                  "transcriptVersion": 2})
                 return
             transcript = TRANSCRIPT_PATH.fullmatch(path)
@@ -649,11 +690,23 @@ class Handler(BaseHTTPRequestHandler):
             draft = self.server.jobs.read_draft(job_id)
             if action == "review":
                 clips = draft["result"]["clips"]
+                transcript = draft["result"].get("transcript")
+                owner = self.transcript_owner()[0]
+                if os.environ.get("SHORTS_WHISPERX_KOREAN_MODEL") and transcript and transcript.get("transcriptRevision") and owner:
+                    from alignment_review import review_alignment_candidates
+
+                    try:
+                        document = self.server.jobs.transcripts.view(owner, transcript["id"], transcript["transcriptRevision"])["document"]
+                        for clip in clips:
+                            clip["alignmentCandidates"] = review_alignment_candidates(clip, document)
+                    except TranscriptError:
+                        pass
                 for clip in clips:
                     for cue in clip["cues"]:
                         cue["originalText"] = cue.get("raw_text") or cue.get("originalText") or cue["text"]
                 self.reply_json({"revision": draft["revision"], "clips": clips,
-                                 "warnings": draft["result"]["warnings"], "transcript": draft["result"].get("transcript"),
+                                 "warnings": draft["result"]["warnings"], "transcript": transcript,
+                                 "captionsEnabled": draft["settings"].get("captions", True),
                                  "error": state.get("error")})
             else:
                 folder = JOB_ROOT / job_id
@@ -693,9 +746,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if match and match[2] == "headline":
                 self.authorize_review(match[1])
+                jobs = self.server.jobs
                 payload = self.json_payload()
-                job = self.server.jobs.read(match[1])
-                draft = self.server.jobs.read_draft(match[1])
+                job = jobs.read(match[1])
+                draft = jobs.read_draft(match[1])
                 if not job or job["status"] != "review" or payload.get("revision") != draft["revision"]:
                     raise JobError("초안이 바뀌었습니다. 검수 화면을 다시 열어 주세요.", 409)
                 incoming = payload.get("clip")
@@ -703,8 +757,22 @@ class Handler(BaseHTTPRequestHandler):
                                  and clip["id"] == incoming.get("id")), None)
                 if not original or "headlineState" not in original:
                     raise JobError("제목을 제안할 쇼츠를 확인해 주세요.", 404)
-                proposal = approved_clips([{**incoming, "reviewed": True, "allow_empty": True}], [original], propose_title=True)[0]
-                self.reply_json(proposal["headlineState"])
+                provider = None
+                if payload.get("provider") == "ollama-local":
+                    from headline_provider import HeadlineProvider
+
+                    provider = HeadlineProvider(cancelled=lambda: (jobs.read(match[1]) or {}).get("status") != "review")
+                proposal = approved_clips([{**incoming, "reviewed": True, "allow_empty": True}], [original],
+                                          propose_title=True, provider=provider)[0]["headlineState"]
+                if provider is not None:
+                    with jobs.lock:
+                        current = jobs.read(match[1])
+                        if not current or current["status"] != "review" or jobs.read_draft(match[1])["revision"] != draft["revision"]:
+                            raise JobError("초안이 바뀌었습니다. 검수 화면을 다시 열어 주세요.", 409)
+                        proposal["proposalId"] = secrets.token_hex(16)
+                        path = JOB_ROOT / match[1] / f"{original['id']}-headline.json"
+                        write_json(path, {"draftRevision": draft["revision"], "state": proposal})
+                self.reply_json(proposal)
                 return
             if url.path not in {"/api/jobs", "/api/jobs/youtube"}:
                 raise JobError("요청한 주소를 찾을 수 없습니다.", 404)
@@ -714,6 +782,9 @@ class Handler(BaseHTTPRequestHandler):
             query["glossary"] = [unquote(self.headers.get("X-Framecut-Glossary", ""))]
             name, extension, config = parse_settings(query)
             review = config["captions"] and choices(query, "review", "false", {"true", "false"}) == "true"
+            if config["headline_provider"] and (config["headline_mode"] == "automatic" or
+                                                  (config["headline_mode"] is None and not config["headline"])):
+                review = True
             transcript_reference = None
             if "transcript_id" in query or "transcript_revision" in query:
                 identifier = query.get("transcript_id", [""])[0]
@@ -856,7 +927,7 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(size))
         except (json.JSONDecodeError, UnicodeDecodeError, RecursionError) as error:
             raise JobError("검수한 자막 형식을 확인해 주세요.") from error
-        self.reply_json(self.server.jobs.submit_approval(job_id, payload), 202)
+        self.reply_json(self.server.jobs.submit_approval(job_id, payload, self.transcript_owner()[0]), 202)
 
     def accept_youtube(self, config, *, review=False, transcript_reference=None):
         if config["count"] == 0:

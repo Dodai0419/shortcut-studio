@@ -871,10 +871,11 @@ def _title_topics(text):
             not in _TITLE_TOPIC_IGNORE}
 
 
-def select_headline(segments, start, end, *, transcript_revision=None, has_audio=True, failed=False):
+def select_headline(segments, start, end, *, transcript_revision=None, has_audio=True, failed=False, provider=None):
     """Read complete in-clip speech; decline where brevity would change meaning."""
     state = {"mode": "automatic", "text": "", "headlineRevision": 1, "clipRevision": 1,
-             "transcriptRevision": transcript_revision, "policyVersion": _TITLE_POLICY_VERSION, "stale": False}
+             "transcriptRevision": transcript_revision, "policyVersion": _TITLE_POLICY_VERSION, "stale": False,
+             "method": "extractive"}
     spoken = []
     crosses_boundary = False
     for left, right, text, words in segments:
@@ -890,6 +891,7 @@ def select_headline(segments, start, end, *, transcript_revision=None, has_audio
     topics_by_phrase = [_title_topics(item[2]) for item in spoken]
     support = Counter(term for topics in topics_by_phrase for term in topics)
     candidates = []
+    provider_evidence = []
     semantic_risk = too_long = False
     for index, (left, right, phrase, words) in enumerate(spoken):
         if (_TITLE_GREETING.search(phrase) or _TITLE_FILLER.search(phrase) or _DEPENDENT_OPENING.search(phrase)
@@ -903,16 +905,11 @@ def select_headline(segments, start, end, *, transcript_revision=None, has_audio
             semantic_risk = True
             continue
         excerpt, used_words = phrase, list(words)
-        if nearby and _TITLE_QUALIFIER.search(nearby[0][2]):
+        qualified = nearby and bool(_TITLE_QUALIFIER.search(nearby[0][2]))
+        if qualified:
             excerpt = f"{phrase}. {nearby[0][2]}"
             right = max(right, nearby[0][1])
             used_words.extend(nearby[0][3])
-            if len(excerpt) > _TITLE_MAX_CHARS or len(_wrap(excerpt, _TITLE_COLUMNS)) > 2:
-                semantic_risk = True
-                continue
-        if len(excerpt) > _TITLE_MAX_CHARS or len(_wrap(excerpt, _TITLE_COLUMNS)) > 2:
-            too_long = True
-            continue
         topics = topics_by_phrase[index]
         repeated = sum(min(2, support[term] - 1) for term in topics)
         score = (1.3 * bool(_TITLE_INSIGHT.search(excerpt)) + .65 * bool(_HOOK.search(excerpt))
@@ -921,14 +918,25 @@ def select_headline(segments, start, end, *, transcript_revision=None, has_audio
         evidence = {"sourceStart": left, "sourceEnd": right, "text": excerpt,
                     "segmentIds": list(dict.fromkeys(word.segment_id for word in used_words if word.segment_id)),
                     "wordIds": list(dict.fromkeys(word.id for word in used_words))}
+        if provider and not _TITLE_QUOTE.search(excerpt) and _TITLE_ENDING.search(excerpt):
+            provider_evidence.append((score, evidence))
+        if len(excerpt) > _TITLE_MAX_CHARS or len(_wrap(excerpt, _TITLE_COLUMNS)) > 2:
+            semantic_risk |= bool(qualified)
+            too_long = True
+            continue
         candidates.append((score, excerpt, evidence))
     if not candidates:
         reason = ("semantic-risk" if semantic_risk else "too-long" if too_long else "no-substantive-candidate" if spoken
                   else "source-boundary-cut" if crosses_boundary else "no-audio" if not has_audio else
                   "asr-unavailable" if failed else "no-speech")
-        return {**state, "reasonCode": reason, "evidence": None}
-    _, excerpt, evidence = max(candidates, key=lambda item: item[0])
-    return {**state, "text": excerpt, "reasonCode": None, "evidence": evidence}
+        state.update(reasonCode=reason, evidence=None)
+    else:
+        _, excerpt, evidence = max(candidates, key=lambda item: item[0])
+        state.update(text=excerpt, reasonCode=None, evidence=evidence)
+    if provider:
+        ranked = [item[1] for item in sorted(provider_evidence, key=lambda item: item[0], reverse=True)]
+        return provider.suggest(state, ranked, lambda title: len(_wrap(title, _TITLE_COLUMNS)) <= 2)
+    return state
 
 
 def _video_title(segments, start, end, label, index):
@@ -1252,7 +1260,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
                  duration_max=None, on_progress=None,
                  transcript=None, caption_settings=None, language=None, headline=None, resolution=None,
                  caption_style=None, prepare_only=False, approved_clips=None, asr_profile="standard", glossary=None,
-                 backgroundMusic=None, headline_mode=None, transcript_resolver=None):
+                 backgroundMusic=None, headline_mode=None, transcript_resolver=None, headline_provider=False):
     """Prepare caption drafts, render reviewed snapshots, or render an automatic job."""
     if prepare_only and approved_clips is not None:
         raise PipelineError("초안 준비와 검수본 내보내기를 한 번에 실행할 수 없습니다.")
@@ -1316,6 +1324,11 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
     mode = headline_mode or ("disabled" if not headlines_enabled else "manual" if supplied_headline else "automatic")
     if mode not in {"automatic", "manual", "none", "disabled"}:
         raise PipelineError("제목 표시 방식을 확인해 주세요.")
+    provider = None
+    if prepare_only and headline_provider is True and mode == "automatic":
+        from headline_provider import HeadlineProvider
+
+        provider = HeadlineProvider()
     transcript_ref = ({key: transcript_result[key] for key in ("id", "status", "sourceId", "sourceRevision", "transcriptRevision")}
                       if transcript_result else None)
     if transcript_ref:
@@ -1341,7 +1354,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
             headline_state = item.get("headlineState") or {"mode": "manual" if printed_headline else "none", "text": printed_headline,
                                                           "evidenceStatus": "legacy-unverified"}
         else:
-            cues = _clip_cues(segments, start, end, columns) if captions else []
+            cues = _clip_cues(segments, start, end, columns) if captions or provider else []
             if prepare_only:
                 draft_cues = _review_cues(cues, glossary=glossary, use_context=transcript is None)
             if mode == "automatic":
@@ -1350,7 +1363,8 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
                                if words and any(surface.get(word.id, word.text) != word.text for word in words) else text, words)
                               for left, right, text, words in segments]
                 headline_state = select_headline(title_rows, start, end, transcript_revision=transcript_revision,
-                                                 has_audio=media["has_audio"], failed=(transcript_ref or {}).get("status") == "failed")
+                                                 has_audio=media["has_audio"], failed=(transcript_ref or {}).get("status") == "failed",
+                                                 provider=provider)
             else:
                 headline_state = {"mode": mode, "text": supplied_headline if mode == "manual" else "", "reasonCode":
                                   "disabled-by-user" if mode == "disabled" else "user-cleared" if mode == "none" else None,

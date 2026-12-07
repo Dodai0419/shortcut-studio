@@ -8,6 +8,7 @@
   <title>쇼트컷 · 쇼츠 스튜디오</title>
   <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
   <link rel="stylesheet" href="/styles.css">
+  <script src="/review-alignment.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -158,6 +159,7 @@
               <label for="video-headline-mode">제목 표시<select id="video-headline-mode"><option value="automatic">자동 제안</option><option value="manual">직접 입력</option><option value="disabled">표시 안 함</option></select></label>
               <label for="video-headline">영상 상단 제목 <span class="input-note">선택</span></label>
               <input type="text" id="video-headline" maxlength="110" placeholder="신상 코트 3가지 비교" autocomplete="off">
+              <label class="check-label" id="headline-provider-option" hidden><input type="checkbox" id="headline-provider"> 로컬 모델로 제목 제안</label>
             </div>
           </fieldset>
 
@@ -240,6 +242,7 @@
             <label class="review-headline">쇼츠 제목<input id="review-headline" type="text" maxlength="110"></label>
             <div class="review-buttons">
               <button class="secondary-button" id="review-headline-regenerate" type="button">현재 자막으로 제목 제안</button>
+              <button class="secondary-button" id="review-headline-local" type="button" hidden>로컬 모델로 제목 제안</button>
               <button class="secondary-button" id="review-headline-hide" type="button">제목 표시 안 함</button>
               <button class="secondary-button" id="review-headline-evidence" type="button" hidden>제목 근거 듣기</button>
               <label class="secondary-button" for="review-import">SRT 불러오기</label>
@@ -249,6 +252,15 @@
           </div>
           <p class="input-note" id="review-headline-status" role="status"></p>
           <div class="review-buttons" id="review-transcript" hidden><span id="review-transcript-status" role="status"></span><button class="secondary-button" id="review-transcript-retry" type="button">미완료 전사 다시 시도</button></div>
+          <div id="review-alignment" hidden>
+            <div class="review-buttons">
+              <label>단어 시간을 맞출 발화 <select id="review-alignment-segment" style="width:min(52vw, 320px)"></select></label>
+              <button class="secondary-button" id="review-alignment-start" type="button">원음에 단어 시간 맞추기</button>
+              <button class="secondary-button" id="review-alignment-export" type="button" hidden>단어 시간 JSON</button>
+              <button class="text-button" id="review-alignment-remove" type="button" hidden>이 시간 적용 해제</button>
+            </div>
+            <p class="input-note" id="review-alignment-status" role="status"></p>
+          </div>
           <div class="review-cues" id="review-cues" aria-label="검수할 자막 구간"></div>
           <button class="text-button" id="review-add" type="button">자막 구간 추가</button>
           <label class="check-label review-approval"><input id="review-approved" type="checkbox"> <span id="review-approval-label">이 쇼츠의 자막을 확인했어요</span></label>

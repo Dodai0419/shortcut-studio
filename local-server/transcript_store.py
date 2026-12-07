@@ -403,21 +403,35 @@ class TranscriptStore:
                         continue
                     previous = segment.get("words", [])
                     verified = []
+                    cursor = segment["sourceStart"]
+                    forced_count = 0
                     for index, word in enumerate(words):
                         start, end = _seconds(word.get("sourceStart")), _seconds(word.get("sourceEnd"))
                         base = previous[index] if len(previous) == len(words) and previous[index]["text"] == word["text"] else None
-                        if word.get("alignmentState") == "aligned" and start is not None and end is not None and (
-                                segment["sourceStart"] <= start < end <= segment["sourceEnd"]):
+                        if (word.get("alignmentState") == "aligned" and word.get("origin") == "forced-aligner"
+                                and word.get("usesTranscriptRevision") == expected
+                                and (not base or base["alignmentState"] != "manual") and start is not None and end is not None
+                                and cursor <= start < end <= segment["sourceEnd"]):
                             verified.append({"id": base["id"] if base else f"{segment['id']}:aligned-{index + 1}",
                                              "text": word["text"], "sourceStart": start, "sourceEnd": end,
                                              "alignmentState": "aligned", "origin": "forced-aligner", "usesTranscriptRevision": expected})
+                            cursor = end
+                            forced_count += 1
                         else:
+                            if base and base["sourceStart"] is not None and base["sourceEnd"] is not None:
+                                if cursor > base["sourceStart"]:
+                                    if base["alignmentState"] == "manual":
+                                        forced_count = 0
+                                        break
+                                    base = {**base, "sourceStart": None, "sourceEnd": None, "alignmentState": "invalidated"}
+                                else:
+                                    cursor = base["sourceEnd"]
                             verified.append(base or {"id": f"{segment['id']}:unaligned-{index + 1}", "text": word["text"],
                                                      "sourceStart": None, "sourceEnd": None, "alignmentState": "invalidated",
                                                      "origin": "editor", "usesTranscriptRevision": expected})
-                    if any(item["origin"] == "forced-aligner" for item in verified):
-                        segment.update(words=verified, alignmentState="aligned" if all(item["alignmentState"] == "aligned"
-                                       for item in verified) else "invalidated")
+                    if forced_count:
+                        segment.update(words=verified, alignmentState="aligned" if all(
+                            item["alignmentState"] in {"aligned", "manual"} for item in verified) else "invalidated")
                         changed = True
                 if changed:
                     alignment = document["alignmentRevision"] + 1
@@ -425,6 +439,9 @@ class TranscriptStore:
                     _write(folder / f"alignment-{expected}-{alignment}.json", document)
                     record.setdefault("alignments", {})[str(expected)] = alignment
                     task["alignmentRevision"] = alignment
+                else:
+                    task.update(status="failed", error={"code": "alignment-no-verified-words",
+                                                        "message": "이 발화의 확인된 새 단어 시간을 찾지 못했어요."})
             _write(folder / "state.json", record)
 
 

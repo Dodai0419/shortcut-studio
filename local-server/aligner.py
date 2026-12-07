@@ -25,7 +25,7 @@ _MODEL_DIGESTS = {
     "vocab.json":"4db1411162e9603b3b555a7dbc08807256b885ea0beb60ab110b283c338cfc85",
     "model.safetensors":"29be111b9247cfc2c72f125c1b1f50021ecfded8f0d947bbfb7e31dc7f0ddd07",
 }
-_KOREAN_WORD = re.compile(r"[가-힣]+")
+_KOREAN_WORD = re.compile(r"[^\w]*([가-힣]+)[^\w]*\Z")
 
 
 def _redact_alignment_failure(record):
@@ -75,9 +75,14 @@ def _validate_selection(segments):
         raise ValueError(f"한 번에 {MAX_ALIGNMENT_SECONDS}초 이내의 승인 문단을 선택해 주세요.")
 
 
+def _alignment_token(token):
+    match = _KOREAN_WORD.fullmatch(token)
+    return match[1] if match else token
+
+
 def _map_words(segment, aligned, dictionary, offset, revision):
     tokens = segment["text"].split()
-    if not isinstance(aligned, list) or [item.get("word") for item in aligned] != tokens:
+    if not isinstance(aligned, list) or [item.get("word") for item in aligned] != [_alignment_token(token) for token in tokens]:
         return None, 0
     original = segment.get("words", [])
     if [item.get("text") for item in original] != tokens:
@@ -86,7 +91,7 @@ def _map_words(segment, aligned, dictionary, offset, revision):
     mapped = 0
     previous, segment_end = segment["sourceStart"], segment["sourceEnd"]
     for index, (token, evidence, prior) in enumerate(zip(tokens, aligned, original), 1):
-        lexical = re.sub(r"[^\w]", "", token)
+        match = _KOREAN_WORD.fullmatch(token)
         word = {"id":f"{segment['id']}:aligned-{index}", "text":token, "sourceStart":None, "sourceEnd":None,
                 "alignmentState":"invalidated", "origin":"forced-aligner", "usesTranscriptRevision":revision}
         if prior.get("alignmentState") == "manual":
@@ -99,7 +104,7 @@ def _map_words(segment, aligned, dictionary, offset, revision):
             continue
         # Unknown, numeric or foreign characters can follow WhisperX's wildcard path.
         # They do not acquire confirmed time just because the engine emits a timestamp.
-        if _KOREAN_WORD.fullmatch(lexical) and all(char in dictionary for char in lexical):
+        if match and all(char in dictionary for char in match[1]):
             try:
                 start, end = offset + float(evidence["start"]), offset + float(evidence["end"])
             except (KeyError, TypeError, ValueError):
@@ -153,8 +158,11 @@ def align_approved_segments(source, segments, *, source_revision, transcript_rev
             total += len(segment["text"].split())
             if segment["sourceEnd"] > actual_end + .001:
                 continue
+            # Outer punctuation is editorial. A CTC wildcard for a full stop or quote
+            # can otherwise extend the final word's interval into trailing silence.
+            text_for_alignment = " ".join(_alignment_token(token) for token in segment["text"].split())
             paragraph = {"start":segment["sourceStart"] - offset, "end":min(actual_end,segment["sourceEnd"]) - offset,
-                         "text":" ".join(segment["text"].split())}
+                         "text":text_for_alignment}
             result = align([paragraph], model, settings, audio, "cpu", interpolate_method="ignore")
             words, mapped = _map_words(segment, result.get("word_segments"), settings["dictionary"], offset, transcript_revision)
             if mapped:

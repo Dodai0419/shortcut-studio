@@ -106,6 +106,7 @@ const view = Object.fromEntries([
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
   "audio-language", "caption-reset", "caption-fit-status", "video-headline", "form-error", "generate", "generate-label",
   "video-headline-mode",
+  "headline-provider-option", "headline-provider", "review-headline-local",
   "asr-profile", "caption-glossary", "select-korean-model",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "cancel-transcript",
@@ -131,10 +132,14 @@ const state = {
   sampleController: null,
   accent: presets[0].accent,
   busy: false,
+  localHeadlineProvider: false,
   transcriptTask: null,
   review: null,
   koreanQualityModel: false,
+  wordAlignment: false,
 };
+const wordAlignment = WordAlignmentReview.setup({getReview: () => state.review, getClip: currentReviewClip,
+  available: () => state.wordAlignment, isBusy: () => state.busy, refresh: updateReview});
 const formatButtons = new Map();
 const swatchButtons = new Map();
 
@@ -569,7 +574,8 @@ function updateCount() {
   view["count-down"].disabled = count === 0;
   view["count-up"].disabled = count === maxCount;
   view["generate-label"].textContent = state.busy ? "쇼츠 생성 중" :
-    count === null ? "쇼츠 만들기" : count > 0 && view.captions.checked ? `쇼츠 ${count}개 자막 초안 만들기` : `쇼츠 ${count}개 만들기`;
+    count === null ? "쇼츠 만들기" : count > 0 && view.captions.checked ? `쇼츠 ${count}개 자막 초안 만들기` :
+    count > 0 && useLocalHeadline() ? `쇼츠 ${count}개 제목 초안 만들기` : `쇼츠 ${count}개 만들기`;
 }
 
 function updateBackgroundMusic() {
@@ -701,12 +707,14 @@ function reviewClipPayload(clip) {
   const { id, title, cues, reviewed, headlineState, headlineRefresh, headlineCueKey } = clip;
   return { id, title, reviewed, allow_empty: reviewed && cues.length === 0,
     cues: cues.map(({ id, start, end, text }) => ({ id, start, end, text })),
-    ...(headlineState ? {headlineMode:headlineState.mode, headlineState, headlineRefresh, headlineCueKey} : {}),
+    ...(headlineState ? {headlineMode:headlineState.mode, headlineState, headlineRefresh, headlineCueKey,
+      headlineProposalId:headlineState.proposalId} : {}),
   };
 }
 
 function reviewPayload() {
-  return { revision: state.review.revision, clips: state.review.clips.map(reviewClipPayload) };
+  return { revision: state.review.revision, clips: state.review.clips.map(reviewClipPayload),
+    ...(state.review.alignment ? {alignment: state.review.alignment} : {}) };
 }
 
 function cueKey(clip) {
@@ -726,12 +734,21 @@ function updateReviewHeadline(clip) {
     "too-long":"의미를 지키며 두 줄에 담을 제목을 찾지 못했어요.", "semantic-risk":"정정이나 조건이 있어 자동 제목을 보류했어요.",
     "source-boundary-cut":"제목 근거가 클립 경계에서 잘렸어요.", "user-cleared":"제목을 표시하지 않아요.",
     "disabled-by-user":"제목을 표시하지 않아요."};
-  view["review-headline-status"].textContent = stale ? "자막이 바뀌었어요. 제목을 다시 제안하거나 직접 정해 주세요."
+  const provider = {accepted:"로컬 모델 제안 · 근거 대사와 대조했어요.", unavailable:"로컬 모델을 사용할 수 없어 기본 자동 제목을 사용했어요.",
+    "timed-out":"로컬 모델 응답 시간 초과 · 원문 제목을 유지했어요.", invalid:"원문과 다른 제안을 제외했어요.",
+    "remote-blocked":"원격 모델이 연결돼 있어 기본 자동 제목을 사용했어요.",
+    declined:"로컬 모델이 제안을 보류했어요.", "no-safe-evidence":"로컬 모델에 보낼 적절한 근거 문장이 없어요.",
+    "budget-exhausted":"이번 작업의 로컬 제안 한도에 도달했어요.", busy:"다른 로컬 제목 제안이 진행 중이에요."};
+  const titleStatus = stale ? "자막이 바뀌었어요. 제목을 다시 제안하거나 직접 정해 주세요."
     : reasons[headline?.reasonCode] || (evidence ? `근거 · 원본 ${formatTime(evidence.sourceStart)}–${formatTime(evidence.sourceEnd)} · ${evidence.text}`
       : headline?.mode === "manual" ? "직접 입력한 제목" : "");
+  view["review-headline-status"].textContent = [titleStatus, !stale && provider[headline?.provider?.status]].filter(Boolean).join(" ");
   view["review-headline-evidence"].hidden = !evidence || stale;
   view["review-headline-regenerate"].hidden = !headline;
-  view["review-headline-regenerate"].disabled = !reviewClipIsValid(clip) || state.busy;
+  const busy = !reviewClipIsValid(clip) || state.busy || state.review?.headlinePending;
+  view["review-headline-regenerate"].disabled = busy;
+  view["review-headline-local"].hidden = !headline || !state.localHeadlineProvider;
+  view["review-headline-local"].disabled = busy;
   view["review-headline-hide"].hidden = !headline;
 }
 
@@ -761,14 +778,17 @@ function updateReview() {
   const saved = saveReview();
   view["review-approved"].checked = clip.reviewed;
   view["review-approved"].disabled = !reviewClipIsValid(clip) || headlineIsStale(clip);
-  view["review-approval-label"].textContent = clip.cues.length ? "이 쇼츠의 자막을 확인했어요" : "이 쇼츠를 자막 없이 내보낼게요";
-  view["review-render"].disabled = approvedCount !== state.review.clips.length || state.busy;
+  view["review-approval-label"].textContent = !state.review.captionsEnabled ? "이 쇼츠의 제목을 확인했어요" :
+    clip.cues.length ? "이 쇼츠의 제목과 자막을 확인했어요" : "이 쇼츠를 자막 없이 내보낼게요";
+  view["review-render"].disabled = approvedCount !== state.review.clips.length || state.busy || state.review.headlinePending || wordAlignment.busy();
   view["review-status"].textContent = `${approvedCount}/${state.review.clips.length}개 검수 완료${saved ? " · 이 탭에 임시 저장됨" : ""}`;
   updateReviewHeadline(clip);
+  wordAlignment.update();
 }
 
-function editReviewClip(clip) {
+function editReviewClip(clip, captionsChanged = true) {
   clip.reviewed = false;
+  if (captionsChanged) wordAlignment.forget(clip);
   reviewError(reviewClipIsValid(clip) ? "" : "자막 시간을 겹치지 않게 정하고 문구는 한 줄 또는 두 줄로 입력해 주세요.");
   updateReview();
   showReviewTime();
@@ -955,7 +975,7 @@ async function showReview(job) {
   if (!response.ok || !draft?.clips?.length) throw new Error(draft?.error || "자막 초안을 열지 못했어요.");
   closeReview();
   state.review = { id: job.id, revision: draft.revision, clips: draft.clips, stop: null, sourceUrl: job.source_url,
-    transcript:draft.transcript };
+    transcript:draft.transcript, captionsEnabled:draft.captionsEnabled !== false };
   for (const clip of draft.clips) {
     if (clip.headlineState) {
       clip.title = clip.headlineState.text;
@@ -965,6 +985,7 @@ async function showReview(job) {
   try {
     const saved = JSON.parse(sessionStorage.getItem(`shortcut.review.${job.id}`));
     if (saved?.revision === draft.revision) {
+      state.review.alignment = saved.alignment;
       for (const [index, clip] of draft.clips.entries()) {
         const edits = saved.clips?.[index];
         if (edits?.id !== clip.id) continue;
@@ -987,7 +1008,10 @@ async function showReview(job) {
   }));
   view["caption-review"].hidden = false;
   view["result-empty"].hidden = true;
-  view["results-description"].textContent = "원음을 들으며 자막 문구와 시간을 확인해 주세요.";
+  view["review-title"].textContent = state.review.captionsEnabled ? "제목과 자막 검수" : "제목 검수";
+  view["review-render"].textContent = state.review.captionsEnabled ? "검수한 제목과 자막으로 쇼츠 만들기" : "검수한 제목으로 쇼츠 만들기";
+  view["results-description"].textContent = state.review.captionsEnabled ? "원음을 들으며 제목, 자막 문구와 시간을 확인해 주세요."
+    : "원음을 들으며 제목과 근거 대사를 확인해 주세요. 쇼츠는 자막 없이 저장돼요.";
   view["result-notice"].textContent = draft.warnings.join("\n");
   view["result-notice"].hidden = !draft.warnings.length;
   view["review-video"].src = reviewUrl(job.id, "source");
@@ -1108,8 +1132,9 @@ function showResults(job) {
   const warnings = (job.warnings || []).filter((warning) => typeof warning === "string");
   view["result-notice"].hidden = warnings.length === 0;
   view["result-notice"].textContent = warnings.join("\n");
+  const alignment = job.wordAlignment?.wordCount > 0 ? ` 원음으로 확인한 단어 시간 ${job.wordAlignment.wordCount}개를 적용했어요.` : "";
   view["results-description"].textContent = clips.length ?
-    `${job.name || "원본 영상"}에서 만든 쇼츠예요.${job.reviewed ? " 검수한 자막을 적용했어요." : ""} 개별 파일이나 ZIP으로 받을 수 있어요.` :
+    `${job.name || "원본 영상"}에서 만든 쇼츠예요.${job.reviewed ? " 검수한 자막을 적용했어요." : ""}${alignment} 개별 파일이나 ZIP으로 받을 수 있어요.` :
     "완성된 쇼츠를 미리 보고 MP4로 내려받을 수 있어요.";
   view["view-results"].hidden = clips.length === 0;
 }
@@ -1222,6 +1247,7 @@ async function submitJob(event) {
     review: view.captions.checked,
     headline: view["video-headline"].value.trim(),
     headline_mode: view["video-headline-mode"].value,
+    headline_provider: useLocalHeadline(),
     accent: state.accent,
     caption_position: view["caption-position"].value,
     caption_font: view["caption-font"].value,
@@ -1332,8 +1358,13 @@ view["select-korean-model"].addEventListener("click", () => {
   view["asr-profile"].focus();
 });
 fetch("/api/health", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((health) => {
+  state.localHeadlineProvider = health?.headline_provider === true;
+  updateHeadlineProviderOption();
+  if (currentReviewClip()) updateReviewHeadline(currentReviewClip());
   state.koreanQualityModel = health?.korean_quality_model === true;
+  state.wordAlignment = health?.word_alignment === true;
   updateKoreanModelChoice();
+  if (state.review) updateReview();
 }).catch(() => { /* Standard recognition remains available. */ });
 view["review-clip"].addEventListener("change", selectReviewClip);
 view["review-video"].addEventListener("loadedmetadata", () => {
@@ -1370,19 +1401,31 @@ view["review-headline"].addEventListener("input", () => {
     clip.title = view["review-headline"].value;
     if (clip.headlineState) {
       clip.headlineState = {...clip.headlineState, mode:clip.title.trim() ? "manual" : "none", text:clip.title,
-        reasonCode:clip.title.trim() ? null : "user-cleared", evidence:null};
+        reasonCode:clip.title.trim() ? null : "user-cleared", evidence:null, provider:null, proposalId:null, method:null};
       clip.headlineRefresh = null;
     }
     const option = view["review-clip"].selectedOptions[0];
     option.textContent = `${Number(option.value) + 1}. ${clip.title || "쇼츠"}`;
-    editReviewClip(clip);
+    editReviewClip(clip, false);
   }
 });
 view["video-headline"].addEventListener("input", () => {
   if (view["video-headline"].value.trim()) view["video-headline-mode"].value = "manual";
+  updateHeadlineProviderOption();
   updateFormats();
 });
-view["video-headline-mode"].addEventListener("change", updateFormats);
+function useLocalHeadline() {
+  return state.localHeadlineProvider && view["video-headline-mode"].value === "automatic" && view["headline-provider"].checked;
+}
+function updateHeadlineProviderOption() {
+  view["headline-provider-option"].hidden = !state.localHeadlineProvider || view["video-headline-mode"].value !== "automatic";
+  updateCount();
+}
+view["headline-provider"].addEventListener("change", updateCount);
+view["video-headline-mode"].addEventListener("change", () => {
+  updateHeadlineProviderOption();
+  updateFormats();
+});
 view["cancel-transcript"].addEventListener("click", async () => {
   const id = state.transcriptTask;
   if (!id) return;
@@ -1406,18 +1449,21 @@ view["review-headline-evidence"].addEventListener("click", () => {
   const evidence = clip?.headlineState?.evidence;
   if (evidence && !headlineIsStale(clip)) listenReviewRange(clip,evidence.sourceStart,evidence.sourceEnd);
 });
-view["review-headline-regenerate"].addEventListener("click", async () => {
+async function requestReviewHeadline(useLocalModel = false) {
   const review = state.review;
   const clip = currentReviewClip();
-  if (!review || !clip || !reviewClipIsValid(clip)) return;
+  if (!review || !clip || !reviewClipIsValid(clip) || review.headlinePending) return;
   const key = cueKey(clip);
   const previousTitle = clip.title;
-  view["review-headline-regenerate"].disabled = true;
+  const previousMode = clip.headlineState?.mode;
+  review.headlinePending = true;
+  updateReview();
   try {
     const response = await fetch(reviewUrl(review.id,"headline"),{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({revision:review.revision,clip:reviewClipPayload(clip)})});
+      body:JSON.stringify({revision:review.revision,clip:reviewClipPayload(clip),...(useLocalModel ? {provider:"ollama-local"} : {})})});
     const proposal = await response.json();
-    if (review !== state.review || clip !== currentReviewClip() || key !== cueKey(clip) || previousTitle !== clip.title) return;
+    if (review !== state.review || clip !== currentReviewClip() || key !== cueKey(clip) || previousTitle !== clip.title ||
+        previousMode !== clip.headlineState?.mode) return;
     if (!response.ok) throw new Error(proposal.error || "제목을 제안하지 못했어요.");
     clip.headlineState = proposal;
     clip.headlineRefresh = proposal.signature;
@@ -1425,13 +1471,16 @@ view["review-headline-regenerate"].addEventListener("click", async () => {
     clip.title = proposal.text;
     view["review-headline"].value = proposal.text;
     view["review-clip"].selectedOptions[0].textContent = `${Number(view["review-clip"].value) + 1}. ${clip.title || clip.displayName || "쇼츠"}`;
-    editReviewClip(clip);
+    editReviewClip(clip, false);
   } catch (error) {
     if (review === state.review) reviewError(error.message);
   } finally {
-    if (review === state.review && currentReviewClip()) updateReviewHeadline(currentReviewClip());
+    review.headlinePending = false;
+    if (review === state.review && currentReviewClip()) updateReview();
   }
-});
+}
+view["review-headline-regenerate"].addEventListener("click", () => void requestReviewHeadline());
+view["review-headline-local"].addEventListener("click", () => void requestReviewHeadline(true));
 view["review-transcript-retry"].addEventListener("click", async () => {
   const review = state.review;
   if (!review?.transcript?.id) return;

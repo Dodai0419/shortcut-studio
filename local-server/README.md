@@ -45,7 +45,36 @@ Codex Cloud에서 접속하는 경우 공유 브라우저에서 실행 중인 �
 - `/api/jobs` 응답의 `transcript.id`로 `GET /api/transcripts/{id}`에서 원본 기준 전사와 완료·실패 창을 조회합니다. 원본이 연결된 작업 ID를 `sourceJobId`로 보내 `POST /api/transcripts`에서 새 설정으로 인식할 수 있습니다. `POST /api/transcripts/{id}/retry`는 실패한 `windowIds`만 보낼 수 있고, `/cancel`은 완료 창을 보존한 채 남은 인식을 중단합니다. 서버가 처리 중이던 창은 재시작 후 중단으로 표시됩니다.
 - 전사 문구 수정은 `PATCH /api/transcripts/{id}`에 `expectedRevision`과 `edits`를 보냅니다. 각 edit는 `segmentId`, `text`를 사용합니다. 문구 유지 승인에는 `reviewStatus: "approved"`를 보내며 승인만으로 문구 리비전을 올리지 않습니다. `/api/jobs`에 `transcript_id`와 `transcript_revision`을 지정하면 재업로드한 원본·트랙을 검사해 그 전사 버전을 사용합니다.
 - 제목은 자동 제안, 직접 입력, 표시 안 함 중 선택할 수 있습니다. 자막이 바뀌면 기존 자동 제목을 확인한 뒤 현재 자막으로 다시 제안하거나 직접 정합니다. 승인한 제목과 자막을 MP4로 만들고, SRT에는 승인 자막만 들어갑니다.
-- `POST /api/transcripts/{id}/align`은 별도 설치 기능입니다. 같은 원본이 연결된 상태에서 `expectedRevision`, 승인한 `segmentIds`를 보냅니다. [WhisperX 고정 소스](https://github.com/m-bain/whisperX/tree/8d8e43bf3698dd1df4b011c0f1a8dd1d468ae365), [한국어 고정 모델 스냅숏](https://huggingface.co/kresnik/wav2vec2-large-xlsr-korean/tree/629c9a3501c10ba128bf3fa1eebb12af3be03f61), NLTK Punkt가 준비된 경우에만 실행합니다. `SHORTS_WHISPERX_KOREAN_MODEL`에 검증된 로컬 모델 디렉터리를 지정합니다. 이 정렬은 승인 문구와 기존 자막 구간을 유지하며 원음으로 확인된 단어 시각을 별도로 갱신합니다.
+- **원음에 단어 시간 맞추기**는 선택 설치 기능입니다. 검수 화면에서 쇼츠의 자막을 확인한 뒤, 클립에 완전히 포함된 원본 발화를 선택해 실행하세요. **단어 시간 JSON**에서 선택 발화의 원본 기준 시각, 원본 식별 정보, 전사·정렬 리비전을 내려받을 수 있습니다. 문구나 표시 구간을 다시 바꾸면 그 클립의 적용을 해제합니다. 자막 강조가 켜진 MP4는 승인된 표시 구간 안에서 확인한 단어를 강조합니다. SRT에는 동일한 승인 문구와 자막 구간이 들어갑니다.
+- [WhisperX 고정 소스](https://github.com/m-bain/whisperX/tree/8d8e43bf3698dd1df4b011c0f1a8dd1d468ae365), [한국어 고정 모델 스냅숏](https://huggingface.co/kresnik/wav2vec2-large-xlsr-korean/tree/629c9a3501c10ba128bf3fa1eebb12af3be03f61), NLTK `punkt_tab`을 로컬에 준비합니다. `SHORTS_WHISPERX_KOREAN_MODEL`에 해당 디렉터리를 지정합니다. 모델의 safetensors와 설정 파일은 해시를 확인하며, 검수 도중에는 모델을 내려받지 않습니다. 숫자·영문·사전에 없는 글자는 시간이 미확정으로 남을 수 있습니다. 긴 쉼과 겹쳐 말하는 구간에서는 재생으로 타이밍을 확인하세요.
+- API로는 같은 원본의 `sourceJobId`, `expectedRevision`, 승인한 `segmentIds`를 `POST /api/transcripts/{id}/align`에 보냅니다. 응답의 작업 ID를 `GET /api/transcripts/{id}`에서 확인합니다. MP4 승인 요청 `POST /api/jobs/{jobId}/review`에 `alignment: {transcriptRevision, alignmentRevision, selections: [{clipId, segmentId}]}`를 보내면 서버가 저장된 정렬 스냅숏을 적용합니다. `alignment`가 없는 기존 승인 요청도 사용할 수 있습니다. 문구나 선택한 시간 리비전이 달라졌으면 `409`를 반환합니다.
+
+저장소 루트에서 선택 정렬 모델을 준비하는 예입니다. 앱을 실행할 Python 환경에서 실행하세요.
+
+```sh
+python3 -m pip install 'whisperx @ git+https://github.com/m-bain/whisperX.git@8d8e43bf3698dd1df4b011c0f1a8dd1d468ae365'
+python3 -m nltk.downloader punkt_tab
+hf download kresnik/wav2vec2-large-xlsr-korean \
+  config.json model.safetensors preprocessor_config.json tokenizer_config.json vocab.json \
+  --revision 629c9a3501c10ba128bf3fa1eebb12af3be03f61 --local-dir /path/to/shortcut-korean-aligner
+export SHORTS_WHISPERX_KOREAN_MODEL=/path/to/shortcut-korean-aligner
+```
+
+실제 한국어 모델로 공개 Zeroth-Korean 음성의 정렬을 재현하려면 저장소 루트에서 `python scripts/evaluate-korean-alignment.py --output alignment-report.json`을 실행하세요. 이 평가는 정확한 오디오 시프트와 무음 삽입에 대한 경계 이동을 검증하며, 사람 손으로 표시한 어절 경계 정확도 자료는 아닙니다. [평가 방법](../README-asr-evaluation.md)
+
+## Ollama로 제목 제안
+
+로컬에 설치한 Ollama 모델을 자동 제목 후보 선택에 사용할 수 있습니다. Ollama 서비스의 클라우드 기능을 끈 상태로 실행하고 `ollama list`에 이미 표시되는 로컬 모델 태그를 지정하세요. 서비스 프로세스를 직접 시작할 때는 `OLLAMA_NO_CLOUD=1 ollama serve`를 별도 터미널에서 실행합니다. 이 옵션은 기본으로 꺼져 있습니다. [Ollama 구조화 응답 문서](https://docs.ollama.com/capabilities/structured-outputs) · [Ollama 클라우드 기능 설정](https://docs.ollama.com/faq#how-do-i-disable-ollama-s-cloud-features)
+
+```sh
+export SHORTS_OLLAMA_HEADLINE_MODEL='<설치한 모델 태그>'
+export SHORTS_OLLAMA_HEADLINE_URL='http://127.0.0.1:11434'
+sh run.sh
+```
+
+- 설정이 유효하면 자동 제목 설정과 검수 화면에 **로컬 모델로 제목 제안**이 표시됩니다. 이 버튼을 누르면 루프백 HTTP(`127.0.0.1`, `localhost`, `::1`)의 모델 정보를 먼저 확인한 뒤 쇼츠에 포함된 근거 문장과 ID를 최대 여섯 개 보냅니다. 전송 데이터는 제목 근거 문장과 ID입니다. 원격 모델이 확인되면 제목 근거의 전송을 중단합니다.
+- 제목 후보는 근거 문장과 같거나 정해진 짧은 도입구 한 개만 생략할 수 있습니다. 숫자·이름·부정·조건을 바꾼 응답, 제목 영역을 벗어나는 문구, 다른 근거 ID를 반환한 응답은 제외합니다. 요청 한도나 제한 시간을 넘기면 기본 자동 제목을 사용합니다.
+- 모델 태그, 결과 상태와 원본 근거를 제안에 기록합니다. 사용자가 검수한 문구와 시간을 바꾸면 기존 제안의 승인이 막힙니다. MP4를 다시 렌더링할 때는 이미 승인한 제목을 사용합니다.
 
 ## 오픈소스와 디자인 출처
 
