@@ -109,14 +109,15 @@ const view = Object.fromEntries([
   "bgm-volume", "bgm-volume-value", "bgm-preview", "bgm-preview-audio",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-profile", "caption-glossary", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "audio-language", "caption-profile", "caption-glossary", "asr-glossary-hint", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "headline-default-mode", "portrait-headline-option", "portrait-auto-headline",
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
   "results-count", "results-description", "chat-request", "chat-request-status", "chat-request-text",
   "result-history-picker", "result-history-select", "result-history-count", "result-storage-status",
   "result-backup", "result-backup-download", "result-restore", "result-restore-input",
   "result-reexport", "result-reexport-input", "result-reexport-help",
-  "result-review",
+  "result-review", "result-redraft-settings", "result-redraft", "result-redraft-profile", "result-redraft-cancel", "result-redraft-input",
   "result-auto-enabled", "result-auto-status", "result-auto-check",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
@@ -163,6 +164,8 @@ let musicPreviewRequest = 0;
 let checkingUpdates = false;
 let updatingSavedJob = false;
 let connectedJobs = [];
+let redraftController = null;
+let redraftProfileJob = null;
 let autoUpdateMessage = "";
 const failedUpdates = new Set();
 
@@ -213,14 +216,19 @@ function updateFormats() {
   let firstVisible;
   let selectedVisible = false;
   const showHeadline = view["show-headline"].checked;
-  const customHeadline = showHeadline ? view["video-headline"].value.trim() : "";
+  const manualMode = !view["headline-default-mode"] || view["headline-default-mode"].value === "manual";
+  const customHeadline = showHeadline && manualMode ? view["video-headline"].value.trim() : "";
   const editing = state.sourceMode === "file";
   const sourceAspect = editing ? sourcePreviewAspect : defaultSourceAspect;
   const fullFrame = portraitPresets[state.preset.id].layout === "fill";
   view["video-headline"].disabled = !showHeadline;
-  view["video-headline"].placeholder = fullFrame ? "표시할 제목을 직접 입력" : "비워 두면 자동 제목";
-  view["headline-help"].textContent = fullFrame
-    ? "인물형은 직접 입력한 제목을 표시해요." : "비우면 영상의 말에서 자동 제목을 골라요.";
+  if (view["headline-default-mode"]) view["headline-default-mode"].disabled = !showHeadline;
+  if (view["portrait-headline-option"]) view["portrait-headline-option"].hidden = !showHeadline || !fullFrame || manualMode;
+  view["video-headline"].placeholder = manualMode ? "표시할 제목을 직접 입력" : "입력하면 직접 제목으로 전환";
+  view["headline-help"].textContent = !showHeadline ? "기본 제목을 숨겨요."
+    : manualMode ? "입력한 제목을 이번 작업의 모든 쇼츠에 기본으로 적용해요."
+    : fullFrame ? "인물형 자동 제목 표시를 켜면 발화에서 제목을 제안해요."
+    : "발화에서 제목을 제안해요. 클립별로 검토하고 바꿀 수 있어요.";
 
   for (const preset of presets) {
     const button = formatButtons.get(preset.id);
@@ -276,6 +284,7 @@ function selectPreset(preset) {
   if (state.busy || state.sourceMode !== "file" || preset === state.preset) return;
   state.preset = preset;
   resetCaptionStyle();
+  updateCount();
 }
 
 function resetCaptionStyle(announce = false) {
@@ -795,6 +804,8 @@ function updateCount() {
     view["generate-label"].textContent = count === null ? "원본 SRT로 초안 만들기" : `원본 SRT로 쇼츠 ${count}개 준비`;
   } else if (view.captions.checked) {
     view["generate-label"].textContent = count === null ? "자막 초안 만들기" : `쇼츠 ${count}개 자막 초안 만들기`;
+  } else if (titleNeedsReview()) {
+    view["generate-label"].textContent = count === null ? "제목 초안 만들기" : `쇼츠 ${count}개 제목 준비`;
   } else {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
@@ -869,13 +880,26 @@ function clearResults() {
   resultUrls.clear();
 }
 
+function titleNeedsReview() {
+  if (!view["show-headline"].checked) return false;
+  const manualTitle = view["video-headline"].value.trim();
+  const mode = view["headline-default-mode"]?.value || (manualTitle ? "manual" : "automatic");
+  return mode === "manual" ? Boolean(manualTitle) :
+    portraitPresets[state.preset.id].layout !== "fill" || Boolean(view["portrait-auto-headline"]?.checked);
+}
+
 function editingSettings() {
   const autoCaptions = view.captions.checked;
   const glossary = autoCaptions ? [...new Set(view["caption-glossary"].value.split(/[,，\n]+/u)
     .map(term => term.normalize("NFC").trim()).filter(Boolean))] : [];
+  const showHeadline = view["show-headline"].checked;
+  const manualHeadline = view["video-headline"].value.trim();
+  const headlineMode = !showHeadline ? "disabled" :
+    view["headline-default-mode"]?.value || (manualHeadline ? "manual" : "automatic");
   return {
-    headline: view["video-headline"].value.trim(),
-    showHeadline: view["show-headline"].checked,
+    headline: headlineMode === "manual" ? manualHeadline : "",
+    showHeadline,headlineMode,
+    portraitAutoHeadline:Boolean(view["portrait-auto-headline"]?.checked),
     autoCaptions,
     selectionStrategy: view["selection-strategy"].value,
     backgroundMusic: {
@@ -885,6 +909,7 @@ function editingSettings() {
       volume: Number(view["bgm-volume"].value),
     },
     glossary,
+    asrGlossaryMode: autoCaptions && !state.sourceSrt && view["asr-glossary-hint"]?.checked ? "decoder" : "review-only",
     language: view["audio-language"].value || "auto",
     profile: view["caption-profile"].value,
     captionStyle: {
@@ -1092,6 +1117,17 @@ function updateHistoryAvailability() {
   if (view["result-review"]) {
     view["result-review"].hidden = !connectedJob || displayedResult?.reviewed !== true || !displayedResult.editRevision;
     view["result-review"].disabled = state.busy || restoringResult || updatingSavedJob;
+  }
+  if (view["result-redraft-settings"]) {
+    const busy = state.busy || restoringResult || updatingSavedJob;
+    view["result-redraft-settings"].hidden = !displayedResult?.editRevision;
+    view["result-redraft"].disabled = busy;
+    view["result-redraft-profile"].disabled = busy;
+    view["result-redraft-cancel"].hidden = !redraftController;
+    if (redraftProfileJob !== displayedResult?.id) {
+      redraftProfileJob = displayedResult?.id;
+      view["result-redraft-profile"].value = savedRecognitionProfile(displayedResult?.editRevision);
+    }
   }
   if (view["result-auto-check"]) {
     view["result-auto-check"].disabled = state.busy || updatingSavedJob || view["caption-review"].open;
@@ -1428,8 +1464,12 @@ function showFailure(message) {
   setError(message);
 }
 
-async function openCaptionDraft(source, renderer, draft, options) {
-  const {createCaptionReview, saveCaptionDraft} = await import("./caption-review.mjs");
+async function openCaptionDraft(source, renderer, draft, options, restoredNonce) {
+  const [{captionDraftSaveNonce,createCaptionReview,saveCaptionDraft},{saveTranscriptReview}] = await Promise.all([
+    import("./caption-review.mjs"),import("./transcript-store.mjs"),
+  ]);
+  const fingerprint = draft.source.fingerprint ?? await renderer.fingerprintBrowserSource(source);
+  let saveNonce = restoredNonce ?? await captionDraftSaveNonce(fingerprint).catch(() => null);
   pendingReview?.editor.destroy();
   const editor = createCaptionReview(view["caption-review"], source, draft, async (approvedDraft, reviewProgress) => {
     setBusy(true);
@@ -1452,15 +1492,20 @@ async function openCaptionDraft(source, renderer, draft, options) {
       setBusy(false);
     }
   }, snapshot => trackFileSave(async () => {
-    const fingerprint = await renderer.fingerprintBrowserSource(source);
-    await saveCaptionDraft(fingerprint, snapshot, options);
+    saveNonce = await saveCaptionDraft(fingerprint,snapshot,options,saveNonce);
+    await saveTranscriptReview(snapshot).catch(() => {});
   }), options.profile, !options.sourceCaptionSignature && typeof renderer.recheckBrowserCaption === "function"
     ? (clip, cue, controls) => renderer.recheckBrowserCaption(source, draft, clip, cue, controls)
-    : undefined);
+    : undefined, {
+    onSuggestHeadline: typeof renderer.suggestBrowserHeadline === "function"
+      ? (snapshot, clip, controls) => renderer.suggestBrowserHeadline(snapshot, clip, controls) : undefined,
+    onRetryCaptions: typeof renderer.retryBrowserCaptions === "function"
+      ? (snapshot, clip, controls) => renderer.retryBrowserCaptions(source,snapshot,{clipId:clip.id,...controls}) : undefined,
+  });
   pendingReview = {source, settingsKey: JSON.stringify(options), editor};
   view["progress-box"].hidden = true;
   if (!view["result-list"].childElementCount) {
-    view["result-empty-text"].textContent = "자막을 검토한 뒤 MP4를 만들면 여기에 표시돼요.";
+    view["result-empty-text"].textContent = "제목과 자막 검토를 마치고 MP4를 만들면 여기에 표시돼요.";
   }
   editor.show();
 }
@@ -1481,6 +1526,10 @@ function restoreDraftSettings(options, preset) {
   };
   for (const [key, value] of Object.entries(values)) view[key].value = value ?? "";
   view["show-headline"].checked = options.showHeadline;
+  if (view["headline-default-mode"]) view["headline-default-mode"].value = options.headlineMode === "manual" ||
+    (!options.headlineMode && options.headline) ? "manual" : "automatic";
+  if (view["portrait-auto-headline"]) view["portrait-auto-headline"].checked = Boolean(options.portraitAutoHeadline);
+  if (view["asr-glossary-hint"]) view["asr-glossary-hint"].checked = options.asrGlossaryMode === "decoder";
   view.captions.checked = options.autoCaptions;
   view["caption-highlight"].checked = style.highlight;
   view["bgm-enabled"].checked = Boolean(options.backgroundMusic?.enabled);
@@ -1507,7 +1556,7 @@ async function restoreSavedDraft() {
     }
     restoreDraftSettings(saved.options, preset);
     const draft = await renderer.restoreSourceVideoStart(source, saved.draft);
-    await openCaptionDraft(source, renderer, draft, saved.options);
+    await openCaptionDraft(source,renderer,draft,saved.options,saved.saveNonce);
   } catch {
     setError("저장된 검토본을 열지 못했어요. 원본을 확인하거나 새 자막 초안을 만들어 주세요.");
   } finally {
@@ -1525,15 +1574,68 @@ async function reviewSavedResult() {
     ]);
     if (!source) throw new Error("연결한 원본을 열지 못했어요. 같은 원본 파일을 다시 선택해 주세요.");
     const draft = await renderer.restoreSourceVideoStart(source,structuredClone(job.editRevision));
-    const durations = draft.clips.map(clip => clip.end - clip.start);
-    const options = {...draft.settings,count:job.count ?? durations.length,
-      minDuration:Math.max(5,Math.floor(Math.min(...durations))),maxDuration:Math.min(90,Math.ceil(Math.max(...durations))),
-      profile:["precise","fast"].includes(draft.captionProfile) ? draft.captionProfile : "quality"};
-    await openCaptionDraft(source,renderer,draft,options);
+    await openCaptionDraft(source,renderer,draft,savedDraftOptions(job,draft));
   } catch (error) {
     failedUpdates.add(resultAutoId(job));
     setStorageStatus(error.message || "저장된 자막을 열지 못했어요.",true);
   } finally {
+    setBusy(false);
+  }
+}
+
+function savedRecognitionProfile(draft) {
+  const profile = draft?.settings?.profile ?? draft?.captionProfile;
+  return ["precise","fast"].includes(profile) ? profile : "quality";
+}
+
+function savedDraftOptions(job,draft,profile = savedRecognitionProfile(draft)) {
+  const durations = draft.clips.map(clip => clip.end - clip.start);
+  return {...draft.settings,count:job.count ?? durations.length,
+    minDuration:Math.max(5,Math.floor(Math.min(...durations))),maxDuration:Math.min(90,Math.ceil(Math.max(...durations))),profile};
+}
+
+async function redraftSavedResult(file) {
+  const job = displayedResult;
+  if (!job?.editRevision || state.busy || updatingSavedJob || restoringResult) return;
+  const profile = view["result-redraft-profile"].value;
+  const isConnected = connectedJobs.some(project => project.id === resultAutoId(job));
+  if (!file && !isConnected) {
+    view["result-redraft-input"].click();
+    setStorageStatus("이 작업에 사용한 원본 파일을 선택하세요.");
+    return;
+  }
+  const controller = new AbortController();
+  redraftController = controller;
+  setBusy(true);
+  setStorageStatus("같은 원본인지 확인하고 있어요.");
+  try {
+    const [source,renderer] = await Promise.all([
+      file || loadAutoUpdateSource(job.editRevision.source.fingerprint), import("./browser-render.js"),
+    ]);
+    controller.signal.throwIfAborted();
+    if (!source) {
+      connectedJobs = connectedJobs.filter(project => project.id !== resultAutoId(job));
+      setStorageStatus("연결한 원본을 열지 못했어요. 새 초안 버튼을 다시 눌러 이 작업에 사용한 파일을 선택하세요.",true);
+      return;
+    }
+    if (await renderer.fingerprintBrowserSource(source) !== job.editRevision.source.fingerprint) {
+      throw new Error("이 결과에 사용한 원본과 다른 파일이에요. 작업에 사용한 원본을 선택하세요.");
+    }
+    controller.signal.throwIfAborted();
+    const draft = await renderer.retranscribeBrowserDraft(source,structuredClone(job.editRevision),{
+      profile,signal:controller.signal,onProgress(stage,percent) {
+        if (!controller.signal.aborted && Number.isFinite(percent)) {
+          setStorageStatus(`${stages[stage] || "같은 구간의 음성을 다시 인식하고 있어요"} · ${Math.round(percent)}%`);
+        }
+      },
+    });
+    controller.signal.throwIfAborted();
+    await openCaptionDraft(source,renderer,draft,{...savedDraftOptions(job,draft,profile),autoCaptions:true});
+    setStorageStatus("같은 구간에 새 자막 초안을 만들었어요. 기존 MP4는 저장된 작업에서 계속 볼 수 있어요.");
+  } catch (error) {
+    setStorageStatus(controller.signal.aborted ? "새 초안 만들기를 취소했어요." : error.message || "새 자막 초안을 만들지 못했어요.",true);
+  } finally {
+    redraftController = null;
     setBusy(false);
   }
 }
@@ -1603,7 +1705,8 @@ async function submitJob(event) {
     ...(sourceSrt ? {sourceCaptionSignature:sourceSrt.signature} : {}),
   };
   const settingsKey = JSON.stringify(options);
-  if (options.autoCaptions && pendingReview?.source === source && pendingReview.settingsKey === settingsKey) {
+  const needsReview = options.autoCaptions || titleNeedsReview();
+  if (needsReview && pendingReview?.source === source && pendingReview.settingsKey === settingsKey) {
     pendingReview.editor.show();
     return;
   }
@@ -1613,7 +1716,7 @@ async function submitJob(event) {
   progress("loading", 0);
   try {
     const renderer = await import("./browser-render.js");
-    if (options.autoCaptions) {
+    if (needsReview) {
       const draft = await renderer.prepareBrowserClips(source, {
         ...options, ...captionInputs, onProgress:progress,
       });
@@ -1675,6 +1778,13 @@ view["result-restore-input"]?.addEventListener("change", ({target}) => {
 });
 view["result-reexport"]?.addEventListener("click", () => view["result-reexport-input"].click());
 view["result-review"]?.addEventListener("click", reviewSavedResult);
+view["result-redraft"]?.addEventListener("click", () => { void redraftSavedResult(); });
+view["result-redraft-cancel"]?.addEventListener("click", () => redraftController?.abort());
+view["result-redraft-input"]?.addEventListener("change", ({target}) => {
+  const file = target.files?.[0];
+  target.value = "";
+  if (file) void redraftSavedResult(file);
+});
 view["result-reexport-input"]?.addEventListener("change", ({target}) => {
   const file = target.files?.[0];
   target.value = "";
@@ -1709,8 +1819,17 @@ view["bgm-mode"].addEventListener("change", updateMusicOptions);
 view["bgm-volume"].addEventListener("input", updateMusicOptions);
 view["bgm-preview"].addEventListener("click", playMusicPreview);
 updateMusicOptions();
-view["show-headline"].addEventListener("change", updateFormats);
-view["video-headline"].addEventListener("input", updateFormats);
+function updateTitleSettings() {
+  updateFormats();
+  updateCount();
+}
+view["show-headline"].addEventListener("change", updateTitleSettings);
+view["headline-default-mode"]?.addEventListener("change", updateTitleSettings);
+view["portrait-auto-headline"]?.addEventListener("change", updateTitleSettings);
+view["video-headline"].addEventListener("input", () => {
+  if (view["headline-default-mode"] && view["video-headline"].value.trim()) view["headline-default-mode"].value = "manual";
+  updateTitleSettings();
+});
 view["caption-glossary"].addEventListener("input", () => {
   if (!view["caption-glossary"].hasAttribute("aria-invalid")) return;
   view["caption-glossary"].removeAttribute("aria-invalid");

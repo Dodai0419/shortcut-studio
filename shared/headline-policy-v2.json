@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "version": "headline-policy-v2",
+  "modes": ["automatic", "manual", "none", "disabled"],
+  "reasonCodes": [
+    "no-audio", "asr-unavailable", "no-speech", "no-substantive-candidate", "too-short", "too-long",
+    "layout-overflow", "semantic-risk", "source-boundary-cut", "stale-evidence", "disabled-by-user"
+  ],
+  "bounds": { "minChars": 8, "maxChars": 42, "maxCandidates": 3, "joinGapSeconds": 0.85, "qualifierGapSeconds": 3.5 }
+}

@@ -5,10 +5,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", {fatal: true});
 const magic = encoder.encode("SHORTCUT-RESULT\n");
 const prefixBytes = magic.length + 8;
-const maxHeaderBytes = 256 * 1024;
+const maxHeaderBytes = 8 * 1024 ** 2;
 const maxSrtBytes = 4 * 1024 ** 2;
 const maxClips = 20;
 const version = 1;
+const editableVersion = 2;
 const invalidBackup = "쇼트컷 백업 파일의 형식이나 데이터가 올바르지 않아요.";
 const resultFields = ["id", "name", "createdAt", "count", "warnings", "captions", "reviewed", "selection", "clips"];
 const clipFields = ["filename", "title", "start", "end", "duration", "width", "height", "files"];
@@ -104,6 +105,98 @@ function resultMetadata(job) {
   return metadata;
 }
 
+const editFields = ["source","settings","revision","clips"];
+const editSourceFields = ["fingerprint","duration","videoStart","selectedAudioTrack"];
+const editSettingFields = ["preset","width","strictBounds","captionStyle","backgroundMusic","autoCaptions"];
+const editClipFields = ["id","start","end","title","headlineMode","clipRevision","usesTranscriptRevision","allowEmpty","cues"];
+const editCueFields = ["id","start","end","text","timing","words"];
+const editWordFields = ["text","start","end","alignmentState"];
+
+function approvedEditMetadata(edit, clips) {
+  requireFields(edit,editFields);
+  const {source, settings, revision} = edit;
+  requireFields(source,editSourceFields);
+  requireFields(settings,editSettingFields);
+  requireValue(/^[a-f\d]{64}$/u.test(source.fingerprint ?? "") && Number.isFinite(source.duration) && source.duration > 0 &&
+    (source.videoStart == null || Number.isFinite(source.videoStart)) && (source.selectedAudioTrack == null ||
+      /^[a-zA-Z\d_-]{1,32}$/u.test(source.selectedAudioTrack)));
+  const {captionStyle,backgroundMusic} = settings;
+  requireFields(captionStyle,["position","font","size","style","highlight","accent"]);
+  requireFields(backgroundMusic,["enabled","track","mode","volume"]);
+  requireValue(["lecture","review","sports","creator","interview","gaming","brand"].includes(settings.preset) &&
+    [720,1080].includes(settings.width) && typeof settings.strictBounds === "boolean" && typeof settings.autoCaptions === "boolean" &&
+    ["auto","upper","center","lower"].includes(captionStyle.position) && ["sans","serif","mono"].includes(captionStyle.font) &&
+    ["small","medium","large"].includes(captionStyle.size) && ["boxed","outline","minimal"].includes(captionStyle.style) &&
+    typeof captionStyle.highlight === "boolean" && /^#[\da-f]{6}$/iu.test(captionStyle.accent) &&
+    /^(?:[a-z0-9_-]{1,32})$/u.test(backgroundMusic.track) && ["auto","manual"].includes(backgroundMusic.mode) &&
+    typeof backgroundMusic.enabled === "boolean" && Number.isFinite(backgroundMusic.volume) && backgroundMusic.volume >= 0 && backgroundMusic.volume <= 100);
+  const safeId = value => typeof value === "string" && /^[\w.:-]{1,256}$/u.test(value);
+  const versionNumber = value => Number.isSafeInteger(value) && value >= 1;
+  requireValue(versionNumber(revision) && Array.isArray(edit.clips) && edit.clips.length === clips.length);
+  for (const [index, clip] of edit.clips.entries()) {
+    requireFields(clip,editClipFields);
+    requireValue(safeId(clip.id) && clip.start === clips[index].start && clip.end === clips[index].end && clip.end <= source.duration + .000001 &&
+      isDisplayText(clip.title,110) && ["automatic","manual","none","disabled"].includes(clip.headlineMode) &&
+      versionNumber(clip.clipRevision) && versionNumber(clip.usesTranscriptRevision) && clip.usesTranscriptRevision <= revision &&
+      typeof clip.allowEmpty === "boolean" && Array.isArray(clip.cues) && clip.cues.length <= 700);
+    let end = 0;
+    for (const cue of clip.cues) {
+      requireFields(cue,editCueFields);
+      requireValue(safeId(cue.id) && Number.isFinite(cue.start) && Number.isFinite(cue.end) && cue.start >= end - .000001 &&
+        cue.end > cue.start && cue.end <= clip.end - clip.start + .000001 && isDisplayText(cue.text,2000) && cue.text.trim() &&
+        ["manual","aligned","estimated","partial","model"].includes(cue.timing) && Array.isArray(cue.words) && cue.words.length <= 160);
+      let wordEnd = cue.start;
+      for (const word of cue.words) {
+        requireFields(word, editWordFields);
+        requireValue(isDisplayText(word.text,200) && word.text.trim() && ["manual","aligned","estimated","invalidated"].includes(word.alignmentState));
+        if (["estimated","invalidated"].includes(word.alignmentState)) requireValue(word.start === null && word.end === null);
+        else {
+          requireValue(Number.isFinite(word.start) && Number.isFinite(word.end) && word.start >= wordEnd - .000001 &&
+            word.end > word.start && word.end <= cue.end + .000001);
+          wordEnd = word.end;
+        }
+      }
+      end = cue.end;
+    }
+  }
+  return edit;
+}
+
+function transferableEdit(draft, clips) {
+  const pick = (value, keys) => Object.fromEntries(keys.filter(key => value?.[key] !== undefined).map(key => [key,value[key]]));
+  const revision = draft.transcriptRef?.transcriptRevision ?? 1;
+  const settings = {...pick(draft.settings,editSettingFields),
+    strictBounds:draft.settings?.strictBounds === true,autoCaptions:draft.settings?.autoCaptions !== false,
+    captionStyle:{position:"auto",font:"sans",size:"medium",style:"boxed",highlight:false,accent:"#ffffff",
+      ...pick(draft.settings?.captionStyle,["position","font","size","style","highlight","accent"])},
+    backgroundMusic:{enabled:false,track:"calm-keys",mode:"auto",volume:18,
+      ...pick(draft.settings?.backgroundMusic,["enabled","track","mode","volume"])}};
+  const edit = {source:pick(draft.source,editSourceFields), settings, revision,clips:draft.clips.map(clip => ({
+    ...pick(clip,editClipFields),headlineMode:clip.headlineMode ?? (clip.title ? "manual" : "none"),title:clip.title || "",
+    clipRevision:clip.clipRevision ?? 1,usesTranscriptRevision:clip.usesTranscriptRevision ?? revision,allowEmpty:clip.allowEmpty === true,
+    cues:clip.cues.map(cue => ({...pick(cue,editCueFields),timing:cue.timing || "estimated",words:(cue.words ?? []).map(word => {
+      const state = word.alignmentState ?? (word.timing === "manual" ? "manual" : "aligned");
+      const valid = Number.isFinite(word.start) && Number.isFinite(word.end) && ["manual","aligned"].includes(state);
+      return {text:word.text,alignmentState:valid ? state : state === "invalidated" ? "invalidated" : "estimated",
+        start:valid ? word.start : null,end:valid ? word.end : null};
+    })})),
+  }))};
+  return approvedEditMetadata(edit,clips);
+}
+
+function restoreEditableRevision(job, metadata) {
+  const edit = approvedEditMetadata(metadata,job.clips);
+  const {source,settings,revision} = edit;
+  return {schemaVersion:1,source,settings,warnings:job.warnings || [],selection:job.selection,
+    transcriptRef:{schemaVersion:2,timebase:"source-seconds",sourceId:source.fingerprint,
+      sourceRevision:`${source.fingerprint}:${source.selectedAudioTrack ?? "none"}`,transcriptRevision:revision,alignmentRevision:0},
+    clips:edit.clips.map(clip => {
+      const cues = clip.cues.map(cue => ({...cue,words:cue.words.map(word => ({...word,timing:word.alignmentState}))}));
+      return {...clip,cues,originalCues:structuredClone(cues),captionTimebase:"clip-seconds",reviewed:true,
+        audioStatus:cues.length ? "captioned" : "no-speech"};
+    })};
+}
+
 function updateCrc(crc, bytes) {
   for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
   return crc;
@@ -181,7 +274,8 @@ export async function createResultBackup(job) {
     }
     metadata.clips[index].files = files;
   }
-  const header = encoder.encode(JSON.stringify({version, job: metadata}));
+  const edit = job.reviewed === true && job.editRevision ? transferableEdit(job.editRevision,metadata.clips) : null;
+  const header = encoder.encode(JSON.stringify(edit ? {version:editableVersion,job:metadata,edit} : {version,job:metadata}));
   requireValue(header.length <= maxHeaderBytes);
   const prefix = new Uint8Array(prefixBytes);
   prefix.set(magic);
@@ -208,10 +302,14 @@ export async function readResultBackup(file) {
   } catch {
     throw new Error(invalidBackup);
   }
-  requireFields(header, ["version", "job"]);
-  if (header.version !== version) throw new Error("지원하지 않는 쇼트컷 백업 버전이에요.");
+  if (![version,editableVersion].includes(header?.version)) throw new Error("지원하지 않는 쇼트컷 백업 버전이에요.");
+  requireFields(header, header.version === editableVersion ? ["version", "job", "edit"] : ["version", "job"]);
   requireFields(header.job, resultFields);
   const job = resultMetadata(header.job);
+  if (header.version === editableVersion) {
+    requireValue(job.reviewed === true);
+    job.editRevision = restoreEditableRevision(job,header.edit);
+  }
   let offset = bodyStart;
   const parts = [];
   for (const [index, clip] of header.job.clips.entries()) {

@@ -155,6 +155,14 @@
                 <span class="switch-track" aria-hidden="true"></span>
               </label>
             </div>
+            <label class="headline-mode-control">작업 기본 제목
+              <select id="headline-default-mode" aria-describedby="headline-help">
+                <option value="automatic">자동 제안</option><option value="manual">직접 입력</option>
+              </select>
+            </label>
+            <label class="check-label" id="portrait-headline-option" hidden>
+              <input type="checkbox" id="portrait-auto-headline"> 인물형 영상에도 자동 제목 표시
+            </label>
             <label class="visually-hidden" for="video-headline">영상 상단 제목 직접 입력</label>
             <input class="headline-input" type="text" id="video-headline" maxlength="110" placeholder="비워 두면 자동 제목" autocomplete="off" aria-describedby="headline-help">
 
@@ -193,6 +201,10 @@
                   <textarea id="caption-glossary" rows="2" placeholder="계엄, 선관위" aria-describedby="caption-glossary-help" aria-errormessage="form-error"></textarea>
                 </label>
                 <p class="input-note" id="caption-glossary-help" data-asr-only>확인할 이름이나 전문 용어를 쉼표 또는 줄바꿈으로 구분해 최대 20개 입력하세요.</p>
+                <label class="check-label" data-asr-only>
+                  <input type="checkbox" id="asr-glossary-hint" aria-describedby="asr-glossary-help"> 초기 음성 인식에도 용어 힌트 사용 (실험)
+                </label>
+                <p class="input-note" id="asr-glossary-help" data-asr-only>입력한 용어를 인식 모델에 참고로 전달해요. 인식한 문구는 원음을 듣고 확인하세요.</p>
                 <label class="check-label"><input type="checkbox" id="caption-highlight" checked> 자막 강조</label>
               </div>
             </details>
@@ -296,6 +308,18 @@
           </div>
           <p class="input-note" id="result-backup-help">결과는 이 브라우저에 저장돼요. 백업 파일로 MP4와 SRT를 다른 기기에서도 열 수 있어요.</p>
           <p class="input-note" id="result-reexport-help" hidden>이 작업에 사용한 원본을 한 번 선택하세요. 연결한 원본은 이 브라우저에만 보관돼요.</p>
+          <div class="result-redraft" id="result-redraft-settings" hidden>
+            <label for="result-redraft-profile">새 초안의 음성 인식</label>
+            <select id="result-redraft-profile">
+              <option value="quality">표준 초안 (Whisper Base)</option>
+              <option value="precise">정밀 초안 (Whisper Small)</option>
+              <option value="fast">빠른 초안 (Whisper Tiny)</option>
+            </select>
+            <button class="secondary-button" type="button" id="result-redraft" aria-describedby="result-redraft-help">같은 원본으로 새 자막 초안</button>
+            <button class="text-button" type="button" id="result-redraft-cancel" hidden>재인식 취소</button>
+            <input type="file" id="result-redraft-input" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" aria-label="새 자막 초안에 사용할 원본 영상" hidden>
+            <p class="input-note" id="result-redraft-help">기존 쇼츠 구간은 그대로 쓰고, 새로 인식한 자막은 검토한 뒤 별도 결과로 저장할 수 있어요.</p>
+          </div>
           <div class="result-auto-settings" role="group" aria-label="자동 업데이트">
             <div class="result-auto-controls">
               <label class="result-auto-toggle"><input type="checkbox" id="result-auto-enabled" aria-describedby="result-auto-help" checked> 저장된 작업 자동 업데이트</label>
@@ -365,6 +389,13 @@
           <label class="review-clip-label">검토할 클립<select data-review="clip"></select></label>
           <p class="input-note review-time" data-review="clip-time"></p>
           <p class="input-note review-selection" data-review="selection-reason" hidden></p>
+          <div class="review-recognition" data-review="recognition-info" hidden>
+            <p class="input-note" data-review="recognition-status" role="status"></p>
+            <div class="review-tools">
+              <button class="secondary-button" type="button" data-review="recognition-retry" hidden>이 구간 자막 다시 인식</button>
+              <button class="text-button" type="button" data-review="recognition-cancel" hidden>재인식 취소</button>
+            </div>
+          </div>
           <div class="review-player">
             <video data-review="video" controls playsinline preload="metadata" aria-label="원본 영상"></video>
             <canvas data-review="portrait" class="review-portrait" role="img" aria-label="제목과 자막을 적용한 세로 영상" hidden></canvas>
@@ -382,19 +413,41 @@
               <label for="review-headline-input">이 클립의 상단 제목</label>
               <span class="input-note" data-review="headline-mode" hidden></span>
             </div>
+            <label class="review-headline-choice">이 클립의 제목 방식
+              <select data-review="headline-choice">
+                <option value="automatic">자동 제안</option>
+                <option value="manual">직접 입력</option>
+                <option value="none">제목 표시 안 함</option>
+              </select>
+            </label>
             <input id="review-headline-input" type="text" data-review="headline-input" maxlength="110" placeholder="제목 없음" aria-describedby="review-headline-help" autocomplete="off">
             <p class="input-note" id="review-headline-help">필요한 경우 수정하세요. 비워 두면 이 클립의 제목을 숨깁니다.</p>
+            <p class="input-note review-headline-status" data-review="headline-status" role="status" hidden></p>
+            <div class="review-tools">
+              <button class="secondary-button" type="button" data-review="headline-regenerate" hidden>현재 자막으로 제목 다시 제안</button>
+              <button class="text-button" type="button" data-review="headline-cancel" hidden>제안 취소</button>
+            </div>
+            <label class="review-headline-choice" data-review="headline-candidate-wrap" hidden>제목 후보
+              <select data-review="headline-candidates"></select>
+            </label>
             <div class="review-headline-evidence" data-review="headline-evidence" hidden>
               <div class="review-headline-heading">
-                <span class="input-note">자동 제목에 참고한 원문</span>
+                <span class="input-note" data-review="headline-evidence-label">자동 제목에 참고한 원문</span>
                 <button class="text-button" type="button" data-review="headline-listen" hidden>근거 구간 듣기</button>
               </div>
               <blockquote data-review="headline-source"></blockquote>
             </div>
+            <label class="review-approve" data-review="headline-confirm-wrap" hidden>
+              <input type="checkbox" data-review="headline-confirm"> <span data-review="headline-confirm-label">이 클립의 제목을 확인했어요.</span>
+            </label>
           </section>
         </section>
 
-        <section class="review-editor" aria-labelledby="review-cues-title">
+        <section class="review-editor" aria-labelledby="review-cues-title" data-review="caption-editor">
+          <details class="review-previous-cues" data-review="previous-cue-panel" hidden>
+            <summary>이전에 검토한 자막 비교</summary>
+            <ul data-review="previous-cue-list"></ul>
+          </details>
           <div class="review-editor-heading">
             <h3 id="review-cues-title">자막 문구와 시간</h3>
             <div class="review-tools">
@@ -451,6 +504,10 @@
       <li><strong>포맷과 생성 설정</strong><span>포맷 카드에서 화면 구성을 고르고 생성 개수, 목표 길이, 자막 옵션을 정하세요.</span></li>
       <li><strong>자막 검토와 내보내기</strong><span>원본 소리를 들으며 자막의 문구와 시간을 확인하세요. 각 클립을 승인한 뒤 자막이 합성된 MP4와 SRT를 내려받을 수 있어요.</span></li>
     </ol>
+    <details>
+      <summary>버전 정보</summary>
+      <p class="input-note"><code data-build-version>로컬 실행</code></p>
+    </details>
   </dialog>
 </body>
 </html>

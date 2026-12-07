@@ -45,8 +45,10 @@ export function placeSourceSpeech(reads, batches) {
     const cueEnd = Math.min(end, start + cue.end);
     const middle = (cueStart + cueEnd) / 2;
     if (!(cueEnd > cueStart) || middle < from || middle >= until) return [];
-    return [{read:index,cue:{...cue,start:cueStart,end:cueEnd,
-      words:cue.words?.map(word => ({...word,start:start + word.start,end:start + word.end}))}}];
+    const words = cue.words?.map(word => ({...word,
+      start:Number.isFinite(word.start) ? start + word.start : null,
+      end:Number.isFinite(word.end) ? start + word.end : null}));
+    return [{read:index,cue:{...cue,start:cueStart,end:cueEnd,words}}];
   })).sort((a,b) => a.cue.start - b.cue.start || a.cue.end - b.cue.end);
 
   const cues = [];
@@ -60,9 +62,18 @@ export function placeSourceSpeech(reads, batches) {
         const first = comparableText(previous.cue.text);
         const second = comparableText(item.cue.text);
         if (first && second && (first.includes(second) || second.includes(first))) {
-          if (second.length > first.length || (second === first && item.cue.end > previous.cue.end)) cues[cues.length - 1] = item;
+          const aligned = cue => (cue.words || []).filter(word => Number.isFinite(word.start) && Number.isFinite(word.end)).length;
+          const rank = aligned(item.cue) - aligned(previous.cue);
+          const decision = rank > 0 || (rank === 0 && (second.length > first.length ||
+            (second === first && item.cue.end > previous.cue.end)));
+          const chosen = decision ? item : previous;
+          const other = decision ? previous : item;
+          cues[cues.length - 1] = {...chosen,cue:{...chosen.cue,alternativeWindowId:other.cue.windowId}};
           continue;
         }
+        const mark = cue => ({...cue,flags:[...new Set([...(cue.flags || []), "전사 창 경계에서 인식이 다름 · 원음 확인"])]});
+        previous.cue = mark(previous.cue);
+        item.cue = mark(item.cue);
       }
     }
     cues.push(item);

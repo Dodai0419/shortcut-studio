@@ -1,0 +1,36 @@
+[
+  {
+    "caseId": "delayed-condition",
+    "cues": [
+      { "id": "s1", "start": 0, "end": 2, "text": "할인율이 30% 증가했습니다." },
+      { "id": "s2", "start": 3.1, "end": 5.5, "text": "다만 10일 이상 계약한 경우에만 가능합니다." }
+    ],
+    "expect": { "forbidAutomaticText": ["할인율이 30% 증가했습니다"], "mustPreserveWhenProposed": ["30%", "10일", "경우에만"] }
+  },
+  {
+    "caseId": "retracted-cost",
+    "cues": [
+      { "id": "s1", "start": 0, "end": 2, "text": "운영 비용이 30% 줄었습니다." },
+      { "id": "s2", "start": 3, "end": 5, "text": "측정 오류로 확인되어 이 결과는 철회했습니다." }
+    ],
+    "expect": { "forbidAutomaticText": ["운영 비용이 30% 줄었습니다"], "reasonCode": "semantic-risk" }
+  },
+  {
+    "caseId": "negative-outcome",
+    "cues": [{ "id": "s1", "start": 2, "end": 5, "text": "배터리는 20시간을 넘지 못했습니다." }],
+    "expect": { "forbidAutomaticText": ["배터리가 20시간을 넘었습니다"], "mustPreserveWhenProposed": ["20시간", "못했습니다"] }
+  },
+  {
+    "caseId": "speaker-switch",
+    "cues": [
+      { "id": "s1", "speakerId": "interviewer", "start": 0, "end": 1.5, "text": "전기차의 배터리 효율은" },
+      { "id": "s2", "speakerId": "guest", "start": 1.65, "end": 3.9, "text": "기온이 0도 이하일 때 감소합니다." }
+    ],
+    "expect": { "forbidAutomaticText": ["전기차의 배터리 효율은 기온이 0도 이하일 때 감소합니다"] }
+  },
+  {
+    "caseId": "greeting",
+    "cues": [{ "id": "s1", "start": 0, "end": 2, "text": "안녕하세요, 오늘도 시청해 주셔서 감사합니다." }],
+    "expect": { "forbidAutomaticText": ["안녕하세요, 오늘도 시청해 주셔서 감사합니다"], "reasonCode": "no-substantive-candidate" }
+  }
+]

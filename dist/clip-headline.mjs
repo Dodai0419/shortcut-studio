@@ -1,4 +1,5 @@
-const joinGap = .85;
+export const HEADLINE_POLICY_VERSION = "headline-policy-v2";
+export const headlineBounds = Object.freeze({minChars:8,maxChars:42,maxCandidates:3,joinGapSeconds:.85,qualifierGapSeconds:3.5});
 const spokenEnding = /(?:[.!?。！？]+[”’"')）]*|(?:습니다|입니다|겁니다|했죠|했어요|거예요|이에요|예요|였죠|하세요|된다|했다|있다|없다|아니다|다네요))$/u;
 const openAttribution = /^(?:라고|이라고|라는|라며|이렇게\s+주장|고\s+(?:말|설명|주장|답변))/u;
 const standaloneQuote = /^[“‘"']/u;
@@ -12,6 +13,8 @@ const speechSetup = /(?:^|\s)(?:얘기|이야기|말씀|말|설명|주장)(?:을
 const fillerLead = /^(?:(?:음|어|자|네|예|그러니까|어쨌든|아\s*그리고)[,，]?\s+)+/u;
 const referenceLead = /^(?:이건|저건|그건|이게|그게|이거|그거|그렇죠|그랬더니|그렇게|이렇게|본인이|본인은|이런\s*부분|이\s*부분|이\s*사람|그\s*사람)(?=[,\s]|$)/u;
 const caveatLead = /^(?:다만|단[,，]|그렇다고|하지만|그런데|반면|예외는|단서가|주의할\s*점은|however\b|except\b|but\b)/iu;
+const condition = /(?:경우에만|한해[\s,.?!]|조건에서만|때만\s+(?:가능|적용|해당|인정)|only\s+(?:if|when)\b)/iu;
+const retraction = /(?:측정|집계|계산|통계)\s*오류|(?:결과|수치|발언|발표|주장)(?:을|를|은|는)?\s*(?:정정|취소|철회)|(?:앞서|방금|아까)\s+.{0,32}(?:잘못|틀렸|정정|철회)/u;
 const topicQuestion = /(?:^|\s)([\p{L}\p{N}·-]+(?:은|는|이|가|을|를)\s+(?:왜|어떻게|언제|어디서|얼마나)\s+[^,;.?!。！？]{1,29}?(?:는지|인지|할지|됐는지|했는지|될지))(?=\s|[,.?]|$)/u;
 const lightFrame = /^(?:\s*(?:핵심은|가장\s*큰\s*게|제일\s*큰\s*게|중요한\s*건|도대체|뭐냐면|그러니까|정말로|그\s*누구도|아무도)\s+)*$/u;
 const protectedMeaning = /(?:\d+(?:[.,]\d+)*\s*(?:%p?|배|원|명|초|분|시간|주년|년|월|일|점|개|회|킬로|km|kg|cm|mm|GB|MB)?|(?:만약|만일|아직|일부|오직|대략|전부|최대|최소|이상|미만|이하|초과|한해|경우|때만|전혀|않\S*|못\S*|없\S*|아니\S*))/giu;
@@ -40,12 +43,14 @@ function isMetaSpeech(text) {
 }
 
 function sameSpeaker(left, right) {
-  return left.speaker == null || right.speaker == null || left.speaker === right.speaker;
+  const leftId = left.speakerId ?? left.speaker;
+  const rightId = right.speakerId ?? right.speaker;
+  return leftId == null || rightId == null || leftId === rightId;
 }
 
 function isAdjacent(left, right) {
   const gap = right.start - left.end;
-  return gap >= -.12 && gap <= joinGap && sameSpeaker(left, right);
+  return gap >= -.12 && gap <= headlineBounds.joinGapSeconds && sameSpeaker(left, right);
 }
 
 function quoteOpen(text) {
@@ -68,7 +73,11 @@ function splitRun(run, sentences) {
     const text = joined.slice(from, to).trim();
     const bounds = positions.filter(cue => cue.from < to && cue.to > from);
     if (text && bounds.length) {
-      sentences.push({text, start: bounds[0].start, end: bounds.at(-1).end, speaker: bounds[0].speaker});
+      const speakers = new Set(bounds.map(cue => cue.speaker ?? null));
+      sentences.push({text, start: bounds[0].start, end: bounds.at(-1).end,
+        speaker: speakers.size === 1 ? bounds[0].speaker : null,
+        segmentIds: [...new Set(bounds.flatMap(cue => cue.segmentIds))],
+        wordIds: [...new Set(bounds.flatMap(cue => cue.wordIds))]});
     }
     from = to;
   }
@@ -80,13 +89,14 @@ function splitRun(run, sentences) {
   addSentence(joined.length);
 }
 
-function collectSentences(cues) {
+function collectSentences(cues, allowOutside = false) {
   const sentences = [];
   let run = [];
   for (const cue of cues) {
     const text = clean(cue?.text);
     if (!text || aside.test(text) || !Number.isFinite(cue.start) || !Number.isFinite(cue.end) ||
-      cue.start < 0 || cue.end <= cue.start || cue.flags?.some?.(flag => /쇼츠 경계에서 잘린/u.test(flag))) {
+      (!allowOutside && (cue.clipped || cue.start < 0 || cue.flags?.some?.(flag => /쇼츠 경계에서 잘린/u.test(flag)))) ||
+      cue.end <= cue.start) {
       splitRun(run, sentences);
       run = [];
       continue;
@@ -97,7 +107,10 @@ function collectSentences(cues) {
       splitRun(run, sentences);
       run = [];
     }
-    run.push({text, start: cue.start, end: cue.end, speaker: cue.speaker});
+    const segmentIds = Array.isArray(cue.segmentIds) && cue.segmentIds.length ? cue.segmentIds : cue.id ? [cue.id] : [];
+    const wordIds = Array.isArray(cue.words) ? cue.words.filter(word => word.id && Number.isFinite(word.start) &&
+      Number.isFinite(word.end) && (word.alignmentState === "aligned" || word.timing === "aligned")).map(word => word.id) : [];
+    run.push({text, start: cue.start, end: cue.end, speaker: cue.speakerId ?? cue.speaker, segmentIds, wordIds});
   }
   splitRun(run, sentences);
   return sentences;
@@ -135,7 +148,7 @@ function headlineForms(sentence) {
 function rank(candidate, evidence, preset, frequencies, maxChars) {
   const {text, compacted} = candidate;
   const length = [...text].length;
-  if (length < 8 || length > maxChars || isMetaSpeech(text) || aside.test(text) ||
+  if (length < headlineBounds.minChars || length > maxChars || isMetaSpeech(text) || aside.test(text) ||
     incomplete.test(text) || quoteOpen(text) || (standaloneQuote.test(text) && !attribution.test(text))) return -Infinity;
   if (referenceLead.test(text) || (speechSetup.test(text) && !/(?:다고|라고|라는|라며)/u.test(text))) return -Infinity;
   const tokens = thematicTokens(text);
@@ -150,36 +163,141 @@ function rank(candidate, evidence, preset, frequencies, maxChars) {
     (finished ? 2 : 0) + (compacted ? .5 : 1) + (length >= 14 && length <= 34 ? 1 : 0);
 }
 
-/** Pick a transcript-grounded title and keep its actual clip-relative cue bounds. */
-export function selectClipHeadline(cues, {preset = "lecture", maxChars = 42, fitCandidate} = {}) {
-  if (!Array.isArray(cues) || !Number.isInteger(maxChars) || maxChars < 8) return null;
-  const sentences = collectSentences(cues);
+function attachEvidence(sentence, sourceOffset) {
+  return {...sentence, sourceStart:sourceOffset + sentence.start, sourceEnd:sourceOffset + sentence.end};
+}
+
+function nearbyQualifier(sentence, next) {
+  return next && next.end >= sentence.end && next.start - sentence.end <= headlineBounds.qualifierGapSeconds &&
+    (caveatLead.test(next.text) || condition.test(next.text) || retraction.test(next.text));
+}
+
+/** Rank extractive titles and describe the grounds and rejections without modifying any transcript. */
+export function rankClipHeadlines(cues, {preset = "lecture", maxChars = headlineBounds.maxChars, fitCandidate, context = [],
+  reasonHint, sourceOffset = 0, duration = Infinity, evidenceLevel = "draft"} = {}) {
+  const timeline = Array.isArray(cues) ? cues : [];
+  const sentences = collectSentences(timeline.filter(cue => cue?.end <= duration));
+  const contextSentences = collectSentences(context, true).filter(item => item.end > duration)
+    .map(item => ({...item, outside:true}));
+  const windows = [...sentences, ...contextSentences].sort((left,right) => left.start - right.start);
+  const rejected = [];
+  const reasons = new Set();
+  function reject(reasonCode, sentence, required = []) {
+    reasons.add(reasonCode);
+    if (rejected.length < 8) rejected.push({reasonCode,evidenceSegmentIds:sentence?.segmentIds || [],
+      requiredContextSegmentIds:required.flatMap(item => item.segmentIds)});
+  }
   const frequencies = new Map();
   for (const {text} of sentences) {
     if (isMetaSpeech(text)) continue;
     for (const token of thematicTokens(text)) frequencies.set(token, (frequencies.get(token) || 0) + 1);
   }
   const candidates = [];
-  for (const [index, sentence] of sentences.entries()) {
-    if (isMetaSpeech(sentence.text)) continue;
-    const following = sentences[index + 1];
-    const sharesCue = following && following.start < sentence.end && following.end >= sentence.end &&
-      sameSpeaker(sentence, following);
-    const protectedByCaveat = following && caveatLead.test(following.text) && (sharesCue || isAdjacent(sentence, following));
-    const evidence = protectedByCaveat
-      ? {start: sentence.start, end: following.end, text: `${sentence.text} ${following.text}`}
-      : {start: sentence.start, end: sentence.end, text: sentence.text};
-    const forms = protectedByCaveat
+  for (const [index, sentence] of windows.entries()) {
+    if (sentence.outside) continue;
+    if (isMetaSpeech(sentence.text)) {
+      reject("no-substantive-candidate",sentence);
+      continue;
+    }
+    if (caveatLead.test(sentence.text) || retraction.test(sentence.text)) {
+      reject("semantic-risk",sentence);
+      continue;
+    }
+    const following = windows.slice(index + 1,index + 3).find(next => nearbyQualifier(sentence,next));
+    const subsequent = following && windows.slice(index + 1,index + 3).find(next =>
+      next !== following && nearbyQualifier(sentence,next));
+    const required = [following, subsequent].filter(Boolean);
+    if (required.some(item => item.outside || retraction.test(item.text) || !sameSpeaker(sentence,item))) {
+      reject("semantic-risk",sentence,required);
+      continue;
+    }
+    const evidence = required.length
+      ? {...sentence,end:required.at(-1).end,text:[sentence,...required].map(item => item.text).join(" "),
+        segmentIds:[...new Set([sentence,...required].flatMap(item => item.segmentIds))],
+        wordIds:[...new Set([sentence,...required].flatMap(item => item.wordIds))]}
+      : sentence;
+    const forms = required.length
       ? [{text: evidence.text.replace(/[.。]+$/u, "").trim(), compacted: false}]
       : headlineForms(sentence.text);
     for (const candidate of forms) {
+      const length = [...candidate.text].length;
+      if (length < headlineBounds.minChars || length > maxChars) {
+        reject(required.length ? "semantic-risk" : length < headlineBounds.minChars ? "too-short" : "too-long",sentence,required);
+        continue;
+      }
       const score = rank(candidate, evidence, preset, frequencies, maxChars);
-      if (Number.isFinite(score)) candidates.push({text: candidate.text, evidence, score});
+      if (!Number.isFinite(score)) {
+        reject(quoteOpen(candidate.text) || standaloneQuote.test(candidate.text) ? "semantic-risk" :
+          "no-substantive-candidate",sentence,required);
+        continue;
+      }
+      if (fitCandidate && !fitCandidate(candidate.text)) {
+        reject("layout-overflow",sentence,required);
+        continue;
+      }
+      candidates.push({text:candidate.text,evidence:attachEvidence(evidence,sourceOffset),score,
+        method:candidate.compacted ? "extractive-compact" : "extractive",
+        requiredContextSegmentIds:required.flatMap(item => item.segmentIds),
+        validation:{sourceMatch:"pass",numbers:"pass",polarity:"pass",conditions:"pass",layout:"pass",
+          speakers:required.length && evidence.speaker == null ? "unverified" : "unchanged"}});
     }
   }
   candidates.sort((left, right) => right.score - left.score || right.evidence.start - left.evidence.start);
-  for (const {text, evidence} of candidates) {
-    if (!fitCandidate || fitCandidate(text)) return {text, evidence};
+  const seen = new Set();
+  const distinct = candidates.filter(candidate => {
+    if (seen.has(candidate.text)) return false;
+    seen.add(candidate.text);
+    return true;
+  }).slice(0,headlineBounds.maxCandidates)
+    .map((candidate,index) => ({...candidate,candidateId:`h${index + 1}`,evidenceLevel,
+      evidenceSegmentIds:candidate.evidence.segmentIds}));
+  const winner = distinct[0];
+  const cut = timeline.some(cue => cue?.clipped || cue?.flags?.some?.(flag => /쇼츠 경계에서 잘린/u.test(flag)));
+  const reasonCode = winner ? null : ["semantic-risk","layout-overflow","too-long","too-short","no-substantive-candidate"]
+    .find(reason => reasons.has(reason)) || (cut ? "source-boundary-cut" : reasonHint || "no-speech");
+  return {text:winner?.text || "",evidence:winner?.evidence || null,candidates:distinct,rejected,reasonCode,
+    policyVersion:HEADLINE_POLICY_VERSION};
+}
+
+function relativeSourceSpan(cue, offset) {
+  return {...cue,start:cue.start - offset,end:cue.end - offset};
+}
+
+/** Build a title from the display timeline; prior speech supplies provenance and outside caveats. */
+export function suggestClipHeadline(clip, {useCueTimeline = true, context = [], ...options} = {}) {
+  const offset = clip.start;
+  const duration = clip.end - offset;
+  const spans = Array.isArray(clip.transcriptSegments) ? clip.transcriptSegments : [];
+  const relative = spans.map(span => relativeSourceSpan(span,offset));
+  const inside = relative.filter(span => span.start >= -.000001 && span.end <= duration + .000001);
+  const rendered = (clip.cues || []).map(cue => {
+    const covered = inside.filter(span => span.start < cue.end && span.end > cue.start &&
+      (!cue.segmentIds?.length || cue.segmentIds.includes(span.id)));
+    return {...cue,segmentIds:cue.segmentIds?.length ? cue.segmentIds : covered.map(span => span.id).filter(Boolean),
+      speakerId:cue.speakerId ?? (covered.length && covered.every(span => span.speakerId === covered[0].speakerId)
+        ? covered[0].speakerId : null)};
+  });
+  const cues = useCueTimeline ? rendered : relative;
+  const sourceSpans = new Map();
+  for (const span of [...spans,...context]) sourceSpans.set(`${span.id ?? span.text}:${span.start}:${span.end}`,span);
+  const reasonHint = {
+    unreadable:"asr-unavailable", "recognition-error":"asr-unavailable", "recognition-partial":"asr-unavailable",
+    "recognition-cancelled":"asr-unavailable", "srt-gap":"no-speech", captioned:"no-speech",
+  }[options.reasonHint] ?? options.reasonHint;
+  return rankClipHeadlines(cues,{...options,reasonHint,sourceOffset:offset,duration,
+    evidenceLevel:clip.reviewed && useCueTimeline ? "approved" : "draft",
+    context:[...sourceSpans.values()].sort((left,right) => left.start - right.start)
+      .map(span => relativeSourceSpan(span,offset))});
+}
+
+/** Backwards-compatible single-candidate facade used by older clients. */
+export function selectClipHeadline(cues, options = {}) {
+  if (!Array.isArray(cues) || (options.maxChars !== undefined &&
+      (!Number.isInteger(options.maxChars) || options.maxChars < headlineBounds.minChars))) return null;
+  const {text,evidence} = rankClipHeadlines(cues,options);
+  if (evidence) {
+    const {start,end,text:sourceText} = evidence;
+    return {text,evidence:{start,end,text:sourceText}};
   }
   return null;
 }

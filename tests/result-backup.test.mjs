@@ -124,3 +124,29 @@ test("export rejects MIME disguises, invalid SRT text and invalid source timelin
   const portable = await readResultBackup(await createResultBackup({...baseJob, name: "../원본?.mp4"}));
   assert(!/[\\/?]/u.test(portable.name));
 });
+
+test("v2 carries approved edits and source clock without copying original media, links or raw transcripts", async () => {
+  const job = {...baseJob,editRevision:{
+    source:{fingerprint:"a".repeat(64),duration:120,videoStart:2.4,selectedAudioTrack:"audio-1",url:sourceContext},
+    settings:{preset:"lecture",width:720,strictBounds:true,autoCaptions:true,serverUrl:sourceContext},
+    transcriptRef:{transcriptRevision:4,rawAsrRef:"private-raw"},
+    clips:baseJob.clips.map(({start,end,title},i) => ({id:`clip-${i + 1}`,start,end,title,reviewed:true,
+      headlineMode:"manual",usesTranscriptRevision:4,clipRevision:2,cues:i ? [] : [{id:"edited-1",start:.12,end:3.45,
+        text:"확정한 자막, 12.4%",originalText:"비공개 원시 전사",timing:"partial",words:[
+          {text:"확정한",start:.12,end:.45,alignmentState:"aligned"},
+          {text:"자막,",start:null,end:null,alignmentState:"invalidated"},
+        ]}]})),
+  }};
+  const output = await createResultBackup(job);
+  const header = await output.slice(0,5000).text();
+  assert(header.includes('"version":2'));
+  for (const forbidden of [sourceContext,"private-raw","비공개 원시 전사"]) assert(!header.includes(forbidden));
+  const restored = await readResultBackup(output);
+  assert.equal(restored.editRevision.source.videoStart,2.4);
+  assert.equal(restored.editRevision.transcriptRef.transcriptRevision,4);
+  assert.equal(restored.editRevision.clips[0].cues[0].words[1].start,null);
+  assert.equal(restored.editRevision.clips[0].cues[0].text,"확정한 자막, 12.4%");
+  assert.equal(restored.editRevision.clips[0].title,"한국어 강의");
+  const invalid = await rewriteHeader(output, root => {root.edit.source.url = sourceContext;});
+  await assert.rejects(readResultBackup(invalid),/백업/);
+});

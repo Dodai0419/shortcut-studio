@@ -1,6 +1,7 @@
 import { prepareLocalShorts, renderDraftShorts, renderLocalShorts } from './hosted-media.mjs';
 export { sourceFingerprint as fingerprintBrowserSource, restoreSourceVideoStart } from './hosted-media.mjs';
 export { recheckLocalCaption as recheckBrowserCaption } from './hosted-media.mjs';
+export { retranscribeBrowserDraft, retryBrowserCaptions, suggestBrowserHeadline } from './hosted-media.mjs';
 
 const MAX_BYTES = 250 * 1024 * 1024;
 

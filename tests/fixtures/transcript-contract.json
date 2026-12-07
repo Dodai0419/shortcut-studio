@@ -1,0 +1,15 @@
+{
+  "source": {"duration":120,"videoStart":2.4,"fingerprint":"user-original-fixture","selectedAudioTrack":"audio-1"},
+  "clip": {"id":"clip-01","start":12,"end":18,"clipRevision":1},
+  "segment": {
+    "id":"seg-1","sourceStart":12.4,"sourceEnd":15.8,"text":"아직 합의되지 않았습니다.","origin":"asr",
+    "reviewStatus":"pending","alignmentState":"estimated",
+    "words":[
+      {"id":"seg-1:w1","text":"아직","sourceStart":12.4,"sourceEnd":13,"alignmentState":"aligned"},
+      {"id":"seg-1:w2","text":"합의되지","sourceStart":null,"sourceEnd":null,"alignmentState":"invalidated"},
+      {"id":"seg-1:w3","text":"않았습니다.","sourceStart":14.5,"sourceEnd":15.8,"alignmentState":"aligned"}
+    ]
+  },
+  "relative": {"start":0.4,"end":3.8,"firstWordStart":0.4,"lastWordEnd":3.8},
+  "manualRevision": {"before":"합의되지 않았습니다.","after":"합의되지는 않았습니다.","staleExpectedRevision":1,"currentRevision":2}
+}

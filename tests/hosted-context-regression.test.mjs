@@ -19,7 +19,12 @@ test("fresh Korean ASR fixes the confirmed expulsion phrase and preserves double
   assert.equal(output.originalText,text);
   assert.equal(output.start,input.start);
   assert.equal(output.end,input.end);
-  assert.deepEqual(output.words,[]);
+  assert.equal(output.timing,"partial");
+  assert.deepEqual(output.words.map(({text,start,end,alignmentState}) => ({text,start,end,alignmentState})),[
+    {...input.words[0],alignmentState:"aligned"},
+    {text:"제명될",start:null,end:null,alignmentState:"invalidated"},
+    ...input.words.slice(3).map(({text,start,end}) => ({text,start,end,alignmentState:"aligned"})),
+  ].map(({timing,...word}) => word));
   assert.equal(output.corrections[0].status,"applied");
   assert.equal(output.corrections[0].expectedText,text);
   assert.deepEqual(output.corrections[0].priorTiming.words,input.words);
