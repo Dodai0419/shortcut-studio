@@ -1,7 +1,8 @@
 Shortcut Studio Korean caption context data
 
-The generated evidence table in caption-context-trained.mjs is distributed
-under Creative Commons Attribution-ShareAlike 4.0 International:
+The generated evidence table in data/caption-context.v2.json and its ES module
+replica caption-context-trained.mjs are distributed under Creative Commons
+Attribution-ShareAlike 4.0 International:
 https://creativecommons.org/licenses/by-sa/4.0/
 
 The preparation script estimates spelling, word-neighbor and ASR substitution

@@ -75,7 +75,8 @@ function pageLayout(tokens, metrics, boundaryTimes = [], words = []) {
     const consider = (first, second) => {
       const end = second?.end ?? first.end;
       const seconds = boundaryTimes[end] - boundaryTimes[start];
-      const gap = words[end] ? Math.max(0, words[end].start - words[end - 1].end) : 0;
+      const gap = isConfirmedCaptionWord(words[end]) && isConfirmedCaptionWord(words[end - 1])
+        ? Math.max(0, words[end].start - words[end - 1].end) : 0;
       const width = metrics.width || 1;
       const gapReward = Math.min(3, gap * 10);
       const pageBreak = end < size ? penalty[end] - gapReward : 0;
@@ -137,21 +138,124 @@ export function preferredCaptionBreak(text, metrics) {
   return bestIndex;
 }
 
+const confirmedTiming = new Set(["aligned", "manual", "model"]);
+const wordOrigins = new Set(["asr", "forced-aligner", "editor", "interpolation"]);
+
+export function isConfirmedCaptionWord(word) {
+  return Boolean(word && confirmedTiming.has(word.timing) &&
+    (word.alignmentState == null || ["aligned", "manual"].includes(word.alignmentState)) &&
+    Number.isFinite(word.start) && Number.isFinite(word.end) && word.start >= 0 && word.start < word.end);
+}
+
+function unavailableWord(text, invalidated = false) {
+  return {text,start:null,end:null,timing:invalidated ? "invalidated" : "missing",
+    alignmentState:invalidated ? "invalidated" : "estimated",origin:invalidated ? "editor" : "asr"};
+}
+
+function uniqueWordIndices(tokens) {
+  const indices = new Map();
+  tokens.forEach((text,index) => indices.set(text,indices.has(text) ? null : index));
+  return indices;
+}
+
 function matchingTimes(tokens, words, start, end) {
-  if (tokens.length !== words?.length) return [];
+  const timings = tokens.map(text => unavailableWord(text));
+  if (!Array.isArray(words) || !words.length || !Number.isFinite(start) || !Number.isFinite(end)) return timings;
+  const dense = tokens.length === words.length;
+  const tokenIndices = dense ? null : uniqueWordIndices(tokens);
+  const wordIndices = dense ? null : uniqueWordIndices(words.map(word => clean(word?.text ?? word?.word)));
+  const slots = new Map();
+  for (const [position,word] of words.entries()) {
+    if (!word) continue;
+    const text = clean(word.text ?? word.word);
+    const index = dense ? position : Number.isInteger(word.tokenIndex) ? word.tokenIndex
+      : wordIndices.get(text) === position ? tokenIndices.get(text) : null;
+    if (!Number.isInteger(index) || tokens[index] !== text) continue;
+    // An ambiguous duplicate must not be used as an alignment anchor.
+    if (slots.has(index)) slots.set(index,null);
+    else slots.set(index,word);
+  }
+  const anchors = [];
+  for (const [index,word] of [...slots].sort(([a],[b]) => a - b)) {
+    if (word?.timing === "invalidated" || word?.alignmentState === "invalidated") timings[index] = unavailableWord(tokens[index],true);
+    if (!isConfirmedCaptionWord(word) || word.start < start - .015 || word.end > end + .015) continue;
+    const from = Math.max(start,word.start), to = Math.min(end,word.end);
+    if (from < to) anchors.push({index,word,from,to,count:1,previous:-1});
+  }
+  // Keep the most compatible anchors when a corrupt range overlaps several real words.
+  let best = -1;
+  for (const [index,anchor] of anchors.entries()) {
+    for (let candidate = 0; candidate < index; candidate++) {
+      const before = anchors[candidate];
+      if (before.to <= anchor.from + .015 && before.to < anchor.to && before.count + 1 > anchor.count) {
+        anchor.previous = candidate;
+        anchor.count = before.count + 1;
+      }
+    }
+    if (best < 0 || anchor.count > anchors[best].count ||
+        (anchor.count === anchors[best].count && anchor.to < anchors[best].to)) best = index;
+  }
+  const selected = [];
+  for (; best >= 0; best = anchors[best].previous) selected.push(anchors[best]);
   let previous = start;
-  const timings = [];
-  for (const [index, word] of words.entries()) {
-    if (clean(word.text ?? word.word) !== tokens[index] || !["aligned", "manual", "model"].includes(word.timing) ||
-        !Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end <= word.start ||
-        word.start < previous - .015 || word.end > end + .015) return [];
-    const from = Math.max(previous, word.start);
-    const to = Math.min(end, word.end);
-    if (to <= from) return [];
-    timings.push({text:tokens[index], start:from, end:to, timing:word.timing});
+  for (const {index,word,from,to} of selected.reverse()) {
+    timings[index] = {...word,text:tokens[index],start:Math.max(previous,from),end:to,
+      alignmentState:word.timing === "manual" ? "manual" : "aligned",
+      origin:wordOrigins.has(word.origin) ? word.origin : word.timing === "manual" ? "editor" : "asr"};
+    delete timings[index].tokenIndex;
     previous = to;
   }
   return timings;
+}
+
+/** Keep exact anchors in unchanged parts of the same cue. Changed words have no confirmed clock. */
+export function reconcileCaptionWords(cue, text, {preserveSurface = false} = {}) {
+  const before = clean(cue?.text).split(" ").filter(Boolean);
+  const after = clean(text).split(" ").filter(Boolean);
+  const original = matchingTimes(before,cue?.words,cue?.start,cue?.end);
+  const shared = Math.min(before.length,after.length);
+  let head = 0;
+  while (head < shared && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < shared - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  return after.map((token,index) => {
+    if (index < head) return original[index];
+    if (index >= after.length - tail) return original[before.length - (after.length - index)];
+    const word = original[index];
+    if (preserveSurface && before.length === after.length && isConfirmedCaptionWord(word)) {
+      return {...word,text:token,sourceText:word.sourceText ?? word.text};
+    }
+    return unavailableWord(token,true);
+  });
+}
+
+export function captionWordTiming(words, fallback = "estimated") {
+  return words.some(isConfirmedCaptionWord) ? (words.every(isConfirmedCaptionWord) ? "aligned" : "partial") : fallback;
+}
+
+function captionBoundaryTimes(tokens, words, start, end) {
+  const boundaries = [start,...tokens.slice(1).map((_,index) => {
+    const word = words[index + 1];
+    return isConfirmedCaptionWord(word) ? word.start : null;
+  }),end];
+  let left = 0;
+  for (let right = 1; right < boundaries.length; right++) {
+    if (boundaries[right] === null) continue;
+    if (right - left > 1) {
+      const hasAnchor = isConfirmedCaptionWord(words[left]);
+      const gap = tokens.slice(left,right).map(token => tokenWeight(token) + 1);
+      if (hasAnchor) gap[0] = 0;
+      const total = gap.reduce((sum,weight) => sum + weight,0);
+      const from = hasAnchor ? Math.min(boundaries[right],words[left].end) : boundaries[left];
+      let elapsed = 0;
+      for (let offset = 1; offset < gap.length; offset++) {
+        elapsed += gap[offset - 1];
+        boundaries[left + offset] = from + (boundaries[right] - from) * elapsed / total;
+      }
+    }
+    left = right;
+  }
+  return boundaries;
 }
 
 function captionFlags(cue) {
@@ -176,9 +280,11 @@ export function captionPhrases(cues, duration, metrics) {
       if (last.text === text) {
         last.end = Math.max(last.end, end);
       } else {
+        const left = matchingTimes(last.text.split(" "),last.words,last.start,last.end);
+        const right = matchingTimes(text.split(" "),cue.words,start,end);
         last.text += ` ${text}`;
         last.end = Math.max(last.end, end);
-        last.words = [];
+        last.words = [...left,...right];
         last.flags = [...new Set([...last.flags, ...(cue.flags || []), "겹치는 발화 확인"])];
       }
       continue;
@@ -188,13 +294,11 @@ export function captionPhrases(cues, duration, metrics) {
         boundaryPenalty([last.text.split(" ").at(-1), tokens[0]], 1) >= 7) {
       const previousWords = matchingTimes(last.text.split(" "), last.words, last.start, last.end);
       const nextWords = matchingTimes(tokens, cue.words, start, end);
-      if (Boolean(previousWords.length) === Boolean(nextWords.length)) {
-        last.text += ` ${text}`;
-        last.end = end;
-        last.words = [...previousWords, ...nextWords];
-        last.flags = [...new Set([...last.flags, ...(cue.flags || [])])];
-        continue;
-      }
+      last.text += ` ${text}`;
+      last.end = end;
+      last.words = [...previousWords, ...nextWords];
+      last.flags = [...new Set([...last.flags, ...(cue.flags || [])])];
+      continue;
     }
     prepared.push({start,end,text,words:cue.words || [],flags:cue.flags || []});
   }
@@ -202,38 +306,32 @@ export function captionPhrases(cues, duration, metrics) {
   for (const cue of prepared) {
     const tokens = cue.text.split(" ");
     const allWords = matchingTimes(tokens, cue.words, cue.start, cue.end);
-    const charCount = tokenWeight(cue.text) + 1;
-    let elapsed = 0;
-    const times = tokens.map((token, index) => {
-      const time = index === 0 ? cue.start : allWords[index]?.start ?? (cue.start + (cue.end - cue.start) * elapsed / charCount);
-      elapsed += tokenWeight(token) + 1;
-      return time;
-    });
-    times.push(cue.end);
+    const times = captionBoundaryTimes(tokens,allWords,cue.start,cue.end);
     for (const page of pageLayout(tokens, metrics, times, allWords)) {
       const words = allWords.slice(page.start, page.end);
       const start = times[page.start];
       let end = times[page.end];
-      const spokenEnd = words.at(-1)?.end;
-      if (page.end < tokens.length && end - spokenEnd > .35) {
+      const lastWord = words.at(-1);
+      const spokenEnd = isConfirmedCaptionWord(lastWord) ? lastWord.end : null;
+      if (spokenEnd !== null && isConfirmedCaptionWord(allWords[page.end]) && end - spokenEnd > .35) {
         end = Math.min(end, Math.max(start + .85, spokenEnd + .18));
       }
       const text = page.rows.map(row => row.join(" ")).join("\n");
       result.push({start:atMicroseconds(start),end:atMicroseconds(end),text,words,
-        timing:words.length ? "aligned" : "estimated",flags:[...cue.flags]});
+        timing:captionWordTiming(words),flags:[...cue.flags]});
     }
   }
   const joined = [];
   for (const cue of result) {
     const previous = joined.at(-1);
     if (previous && (cue.end - cue.start < .9 || previous.end - previous.start < .9) &&
-        cue.start - previous.end <= .28 && cue.end - previous.start <= 3.8 &&
-        Boolean(previous.words.length) === Boolean(cue.words.length)) {
+        cue.start - previous.end <= .28 && cue.end - previous.start <= 3.8) {
       const lines = splitKoreanCaptionLines(clean(`${previous.text} ${cue.text}`), metrics);
       if (lines.length <= 2) {
         previous.text = lines.join("\n");
         previous.end = cue.end;
         previous.words = [...previous.words,...cue.words];
+        previous.timing = captionWordTiming(previous.words);
         previous.flags = [...new Set([...previous.flags,...cue.flags])];
         continue;
       }
@@ -262,8 +360,8 @@ export function approveCaptionCues(cues, duration, metrics, originals = []) {
       throw new Error(`자막 ${index + 1}이 두 줄을 넘습니다. 문구를 줄이지 말고 ‘자막 나누기’를 사용해 주세요.`);
     }
     const original = originalCues.get(cue.id);
-    const unchanged = original && clean(original.text) === text && original.start === start && original.end === end;
-    const words = unchanged ? matchingTimes(tokens,original.words,start,end) : [];
+    const sameBounds = original && original.start === start && original.end === end;
+    const words = sameBounds ? reconcileCaptionWords(original,text) : matchingTimes(tokens,[],start,end);
     previous = end;
     return {start,end,text:lines.join("\n"),rows:lines.map(line => line.split(" ")),words};
   });
@@ -280,7 +378,7 @@ export function drawCaption(ctx, {width, height}, cue, at, style, preset, layout
   ctx.textBaseline = "middle";
   const space = ctx.measureText(" ").width;
   const rows = cue.rows.map(row => row.map(text => ({text,width:ctx.measureText(text).width})));
-  const active = cue.words.findIndex(word => word.start <= at && at < word.end);
+  const active = cue.words.findIndex(word => isConfirmedCaptionWord(word) && word.start <= at && at < word.end);
   ctx.lineWidth = size * .12;
   ctx.lineJoin = "round";
   ctx.strokeStyle = "rgba(0,0,0,.92)";

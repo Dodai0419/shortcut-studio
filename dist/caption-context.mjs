@@ -1,4 +1,4 @@
-import {koreanGlossary} from "./caption-orthography.mjs";
+import {overlapsCaptionRanges, protectedCaptionRanges} from "./caption-orthography.mjs";
 
 const MAX_CUE_GAP = .65;
 const sentenceEnd = /[.!?…。！？][”’"')\]」』]*\s*$/u;
@@ -97,13 +97,6 @@ function cueContext(cues, index) {
   return {text, parts, current: parts[index - first]};
 }
 
-function glossaryPatterns(glossary) {
-  return koreanGlossary(glossary).map(term => {
-    const escaped = term.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-    return new RegExp(escaped.replace(/ /gu, "\\s+"), "giu");
-  });
-}
-
 function intersects(start, end, range) {
   return start < range.end && range.start < end;
 }
@@ -111,26 +104,24 @@ function intersects(start, end, range) {
 /** Propose local lexical repairs that have direct evidence in the surrounding draft. */
 export function proposeContextRepairs(cues, {glossary} = {}) {
   if (!Array.isArray(cues)) return [];
-  const terms = glossaryPatterns(glossary);
   const proposals = [];
 
   for (const [cueIndex, cue] of cues.entries()) {
-    if (!hasText(cue)) continue;
+    if (!hasText(cue) || cue.reviewed || cue.approved || cue.timing === "manual") continue;
     const {text, parts, current} = cueContext(cues, cueIndex);
     if (quotation.test(text)) continue;
-    const protectedRanges = terms.flatMap(term => [...text.matchAll(term)]
-      .map(match => ({start: match.index, end: match.index + match[0].length})));
+    const protectedRanges = protectedCaptionRanges(text,glossary);
     const candidates = [];
 
     for (const rule of rules) {
       if (rule.avoid?.test(text)) continue;
       for (const match of text.matchAll(rule.pattern)) {
         const [start, end] = match.indices.groups.heard;
-        if (start < current.start || end > current.end || protectedRanges.some(range => intersects(start, end, range))) continue;
+        if (start < current.start || end > current.end || overlapsCaptionRanges({start,end},protectedRanges)) continue;
         const [phraseStart, phraseEnd] = match.indices[0];
         const contextCueIndices = parts.filter(part => intersects(phraseStart, phraseEnd, part)).map(part => part.index);
         const autoEligible = Boolean(rule.auto && contextCueIndices.length === 1 && rule.auto.test(match[0]) &&
-          !protectedAuto.test(cue.text) && !protectedRanges.some(range => intersects(phraseStart, phraseEnd, range)));
+          !protectedAuto.test(cue.text) && !overlapsCaptionRanges({start:phraseStart,end:phraseEnd},protectedRanges));
 
         candidates.push({
           cueIndex,
@@ -139,7 +130,8 @@ export function proposeContextRepairs(cues, {glossary} = {}) {
           replacement: cue.text.slice(0, start - current.start) + rule.replacement + cue.text.slice(end - current.start),
           reason: rule.reason,
           safety: "suggestion",
-          evidence: {rule: rule.id, contextCueIndices, matched: match.groups.heard, correction: rule.replacement, autoEligible},
+          evidence: {rule: rule.id, contextCueIndices, matched: match.groups.heard, correction: rule.replacement,
+            span:{from:start - current.start,to:end - current.start},autoEligible},
         });
       }
     }

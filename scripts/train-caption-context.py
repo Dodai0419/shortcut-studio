@@ -9,8 +9,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import sys
 import unicodedata
 from urllib.request import urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "local-server"))
+from caption_context import compile_caption_dictionary
 
 
 UGT_REV = "ef0d5a09c2ea1874c7206020f875cbd9cfea2f54"
@@ -18,6 +22,14 @@ IPA_REV = "89430482089cb919503f3268a70ed67c815f8a02"
 CHATBOT_REV = "a2b2f8e0544c2bdb948677c355cf092bb48e8c2e"
 MODEL_REV = "536b0662742c02347bc0e980a01041f333bce120"
 DEFAULT_PILOT = Path(__file__).with_name("fixtures") / "caption-context-zeroth.json"
+AUTHORED_SEEDS = Path(__file__).with_name("fixtures") / "caption-context-seeds.json"
+LEARNED_POLICY = {
+    "minimumPhraseCount": 2,
+    "minimumContextCount": 3,
+    "minimumAsrCount": 2,
+    "minimumAsrSpeakers": 2,
+    "minimumAsrUtterances": 2,
+}
 PUBLIC_SHA256 = {
     "ugt-train.json": "5fed8ec6f01bc5c0af19355b4c883c9333acb047a2d21b9a36add17fc5e5875e",
     "ugt-dev.json": "8a27047ff59cb57b80302fda95e5d4ba385e5678774098a332e06360432d4df1",
@@ -92,13 +104,16 @@ def read_pinned(directory, name, url):
 
 def add_context(text, frequencies, neighbors):
     tokens = TEXT_TOKENS.findall(normalized(text))
-    for index, token in enumerate(tokens):
-        if not HANGUL.fullmatch(token) or len(token) > 8:
-            continue
-        frequencies[token] += 1
-        for side, adjacent in (("left", index - 1), ("right", index + 1)):
-            if 0 <= adjacent < len(tokens) and HANGUL.fullmatch(tokens[adjacent]):
-                neighbors[token][side, tokens[adjacent]] += 1
+    for start in range(len(tokens)):
+        for end in range(start + 1, min(start + 2, len(tokens)) + 1):
+            phrase = tokens[start:end]
+            if not all(HANGUL.fullmatch(token) and len(token) <= 8 for token in phrase):
+                continue
+            target = " ".join(phrase)
+            frequencies[target] += 1
+            for side, adjacent in (("left", start - 1), ("right", end)):
+                if 0 <= adjacent < len(tokens) and HANGUL.fullmatch(tokens[adjacent]):
+                    neighbors[target][side, tokens[adjacent]] += 1
 
 
 def character_distance(left, right):
@@ -179,7 +194,7 @@ def heldout_context(sentences, candidates):
     return {"candidateWordOccurrences": targets, "occurrencesWithAnObservedNeighbor": observed_pairs}
 
 
-def train(ugt, ipa, chat, pilot):
+def train(ugt, ipa, chat, pilot, seeds):
     frequencies = Counter()
     neighbors = defaultdict(Counter)
     spellings = defaultdict(Counter)
@@ -223,8 +238,13 @@ def train(ugt, ipa, chat, pilot):
         if "".join(WORD_TOKENS.findall(row["written_reference"])) not in calibration_scripts
     ]
     confusions = Counter()
+    pair_speakers = defaultdict(set)
+    pair_utterances = defaultdict(set)
     for row in calibration:
-        confusions.update(likely_confusions(row, dictionary))
+        for pair in likely_confusions(row, dictionary):
+            confusions[pair] += 1
+            pair_speakers[pair].add(row["speaker_id"])
+            pair_utterances[pair].add(row["id"])
         add_context(row["written_reference"], frequencies, neighbors)
 
     targets = {target for target in legal_words | set(spellings) if 2 <= len(target) <= 8}
@@ -234,31 +254,46 @@ def train(ugt, ipa, chat, pilot):
     }, TOKEN_LIMIT))
 
     candidates = {}
+    entries = []
+    asr_pairs = defaultdict(list)
+    for (heard, target), count in ordered_counts(confusions, len(confusions)):
+        asr_pairs[target].append({"heardTokens": heard.split(), "count": count,
+                                 "speakers": len(pair_speakers[heard, target]),
+                                 "utterances": len(pair_utterances[heard, target]),
+                                 "sourceId": "zeroth-small", "modelId": "Systran/faster-whisper-small", "revision": MODEL_REV})
     for target in sorted(targets):
         base = target[:-1] + "되다" if target.endswith("될") else ""
-        sides = [
-            [side, word, count]
-            for direction in ("left", "right")
-            for (side, word), count in ordered_counts({pair: n for pair, n in neighbors[target].items() if pair[0] == direction}, NEIGHBORS_PER_SIDE)
-        ]
-        candidates[target] = {
-            "ipa": dictionary.get(target, []),
-            "observed": frequencies[target],
-            "spellings": ordered_counts(spellings[target], 3),
-            "neighbors": sides,
-            "attestations": ordered_counts(attested[target], 4),
-        }
+        contexts = {direction: [{"tokens": [word], "count": count}
+                                 for word, count in ordered_counts({word: count for (side, word), count
+                                                                   in neighbors[target].items() if side == direction},
+                                                                  NEIGHBORS_PER_SIDE)]
+                    for direction in ("left", "right")}
+        pronunciations = {"ipa": dictionary.get(target, []), "sourceId": "ipa-dict-ko"}
         if base in dictionary:
-            candidates[target]["lemma"] = base
-            candidates[target]["lemmaIpa"] = dictionary[base]
+            pronunciations.update({"lemma": base, "lemmaIpa": dictionary[base]})
+        candidates[target] = {"neighbors": [[side, item["tokens"][0], item["count"]]
+                                             for side, items in contexts.items() for item in items]}
+        entries.append({
+            "entryId": "corpus-" + "-".join(target.split()),
+            "targetTokens": target.split(),
+            "counts": {"phrase": frequencies[target]},
+            "contexts": contexts,
+            "pronunciations": pronunciations,
+            "spellings": [{"heardTokens": heard.split(), "count": count, "sourceId": "ugtphon-ko"}
+                          for heard, count in ordered_counts(spellings[target], 3)],
+            "attestations": [{"sourceId": source, "count": count} for source, count in ordered_counts(attested[target], 4)],
+            "observedAsrPairs": asr_pairs[target],
+            "origin": "observed-asr" if asr_pairs[target] else "lexical-context",
+        })
 
     report = {
         "ugtphonSentences": {split: len(rows) for split, rows in ugt.items()},
         "chatbotDialogRows": chatbot_rows,
         "chatbotUniqueSentences": {split: len(rows) for split, rows in chatbot_splits.items()},
         "chatbotHeldoutContext": heldout_context(chatbot_splits["holdout"], candidates),
-        "observedTokens": sum(frequencies.values()),
-        "distinctObservedTokens": len(frequencies),
+        "observedTokens": sum(count for target, count in frequencies.items() if " " not in target),
+        "distinctObservedTokens": sum(" " not in target for target in frequencies),
+        "observedTwoTokenPhrases": sum(count for target, count in frequencies.items() if " " in target),
         "ipaHangulLookupKeys": len(dictionary),
         "ipaSourceLines": len(ipa.splitlines()),
         "legalExcerpts": len(LEGAL_EXCERPTS),
@@ -268,17 +303,26 @@ def train(ugt, ipa, chat, pilot):
         "observedAsrPairTypes": len(confusions),
         "ugtObservedSpellingTypes": sum(len(spellings[target]) for target in candidates),
     }
-    return {
-        "version": 1, "sources": SOURCES, "candidates": candidates,
-        "confusions": [{"source": source, "target": target, "count": count}
-                       for (source, target), count in ordered_counts(confusions, len(confusions))],
-        "facts": report,
-    }
+    sources = [dict(source) for source in SOURCES]
+    speech_source = next(source for source in sources if source["id"] == "zeroth-small")
+    speech_source.update({"modelId": "Systran/faster-whisper-small", "decodeOptions": pilot["meta"]["decode_options"],
+                          "computeType": pilot["meta"]["compute_type"]})
+    data = {"version": 2, "sources": sources, "policy": LEARNED_POLICY, "seeds": seeds, "entries": entries, "facts": report}
+    _, diagnostics = compile_caption_dictionary(data)
+    report["activeLearnedCandidates"] = diagnostics["activeLearnedCandidates"]
+    report["activeCuratedSeeds"] = diagnostics["curatedSeedCount"]
+    report["validObservedAsrPairs"] = diagnostics["validObservedAsrPairs"]
+    report["exclusionReasonCounts"] = diagnostics["exclusionReasonCounts"]
+    report["observedCandidateDecisions"] = [entry for entry in diagnostics["entries"] if entry["pairs"]]
+    report["learnedActivationStatus"] = "active" if report["activeLearnedCandidates"] else "held-for-evidence"
+    return data
 
 
-def write_model(path, data):
+def write_model(path, json_path, data):
     encoded = json.dumps(data, ensure_ascii=False, indent=2)
-    path.write_text("// Generated by scripts/train-caption-context.py. Attribution: vendor/caption-context/NOTICE.txt.\n"
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(encoded + "\n", encoding="utf-8")
+    path.write_text("// Generated ES module replica of data/caption-context.v2.json. Attribution: vendor/caption-context/NOTICE.txt.\n"
                     f"export const CONTEXT_TRAINED = {encoded};\n", encoding="utf-8")
 
 
@@ -287,6 +331,7 @@ def main():
     parser.add_argument("--scratch", type=Path, required=True, help="Cache licensed upstream downloads here")
     parser.add_argument("--zeroth-pilot", type=Path, default=DEFAULT_PILOT, help="Frozen public Zeroth ASR evaluation JSON")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--json-output", type=Path, help="Defaults to data/caption-context.v2.json beside --output")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
 
@@ -300,10 +345,11 @@ def main():
     if Path(pilot["meta"]["model_snapshot"]).name != MODEL_REV:
         raise ValueError("Zeroth pilot is not the pinned Whisper small baseline")
     chat = read_pinned(args.scratch, "chatbot-ko.csv", f"https://huggingface.co/datasets/songys/ChatbotData/resolve/{CHATBOT_REV}/ChatbotData.csv")
-    model = train({split: json.loads(data) for split, data in ugt.items()}, ipa, chat, pilot)
+    seeds = json.loads(AUTHORED_SEEDS.read_text(encoding="utf-8"))
+    model = train({split: json.loads(data) for split, data in ugt.items()}, ipa, chat, pilot, seeds)
     model["facts"]["publicInputSha256"] = {**{f"ugt-{split}": digest(data) for split, data in ugt.items()},
                                            "ipa-ko": digest(ipa), "chatbot-ko": digest(chat), "zeroth-pilot": digest(zeroth)}
-    write_model(args.output, model)
+    write_model(args.output, args.json_output or args.output.parent / "data" / "caption-context.v2.json", model)
     if args.report:
         args.report.write_text(json.dumps(model["facts"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(model["facts"], ensure_ascii=False, indent=2))

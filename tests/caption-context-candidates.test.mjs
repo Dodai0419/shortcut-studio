@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import test from "node:test";
-import {compilePhoneticDictionary, proposePhoneticContextRepairs as propose} from "../dist/caption-context-candidates.mjs";
+import {compileCaptionDictionary, compilePhoneticDictionary, proposePhoneticContextRepairs as propose} from "../dist/caption-context-candidates.mjs";
+import {CONTEXT_TRAINED} from "../dist/caption-context-trained.mjs";
+
+const json = path => JSON.parse(readFileSync(new URL(path,import.meta.url),"utf8"));
+const synthetic = json("../scripts/fixtures/caption-context-contract.synthetic.json");
 
 function cue(text, details = {}) {
   return Object.freeze({id:"clip-cue",text,start:0,end:2,...details});
@@ -74,16 +79,60 @@ test("bounded weighted jamo search finds previously unlisted sound-alike spellin
 });
 
 test("a learned-only candidate requires a recognized-to-gold pair plus matching collocations", () => {
-  const candidates = {가결될:{observed:10,neighbors:[["left","안건이",3],["right","가능성이",4]]}};
-  const trained = {version:1,candidates,confusions:[{source:"가결댈",target:"가결될",count:1}]};
-  const original = cue("안건이 가결댈 가능성이 커졌어요.");
-  const [candidate] = propose([original],{dictionary:compilePhoneticDictionary([],trained)});
-  assert.equal(candidate.replacement,"안건이 가결될 가능성이 커졌어요.");
-  assert.equal(candidate.evidence.source,"aligned-asr");
-  assert.equal(candidate.evidence.observedCount,1);
+  const original = cue(synthetic.probe.before);
+  const [candidate] = propose([original],{dictionary:compilePhoneticDictionary([],synthetic)});
+  assert.equal(candidate.replacement,synthetic.probe.after);
+  assert.equal(candidate.evidence.source,"corpus-collocation");
+  assert.deepEqual(candidate.evidence.observedAsr,synthetic.entries[0].observedAsrPairs[0]);
+  assert.equal(candidate.evidence.observedCount,2);
   assert.equal(candidate.evidence.contextSupport,2);
   assert.equal(candidate.evidence.corpusSupport,7);
+  assert.equal(candidate.evidence.aliasMatch,false);
   assert.equal(candidate.evidence.autoEligible,false);
-  assert.deepEqual(propose([original],{dictionary:[],trained:{...trained,confusions:[]}}),[]);
-  assert.deepEqual(propose([cue("제가 가결댈 수 있어요.")],{dictionary:[],trained}),[]);
+  const [entry] = synthetic.entries;
+  const withoutPairs = {...synthetic,entries:[{...entry,observedAsrPairs:[]}]};
+  assert.deepEqual(propose([original],{dictionary:[],trained:withoutPairs}),[]);
+  for (const text of ["절차를 따지면 교육 보장관이 이미 설명했습니다.","절차를 따지면 교육보장관이 이미부터 설명했습니다.",
+    "교육보장관이 이미 설명했습니다.",`‘${synthetic.probe.before}’`,"절차를 따지면 교육보장관이 이미 2가지 설명했습니다."]) {
+    assert.deepEqual(propose([cue(text)],{dictionary:[],trained:synthetic}),[],text);
+  }
+  assert.deepEqual(propose([original],{dictionary:[],trained:synthetic,glossary:["교육보장관이"]}),[]);
+  assert.deepEqual(propose([cue(original.text,{approved:true})],{dictionary:[],trained:synthetic}),[]);
+});
+
+test("checked-in public ASR observations are loaded and held for explicit evidence reasons", () => {
+  const saved = json("../dist/data/caption-context.v2.json");
+  assert.deepEqual(CONTEXT_TRAINED,saved);
+  const {diagnostics} = compileCaptionDictionary();
+  assert.equal(diagnostics.candidateEntries,saved.facts.candidateEntries);
+  assert.equal(diagnostics.curatedSeedCount,saved.facts.activeCuratedSeeds);
+  assert.equal(diagnostics.validObservedAsrPairs,3);
+  assert.equal(diagnostics.activeLearnedCandidates,0);
+  assert.equal(saved.facts.learnedActivationStatus,"held-for-evidence");
+  assert.deepEqual(diagnostics.exclusionReasonCounts,saved.facts.exclusionReasonCounts);
+  assert.deepEqual(diagnostics.entries.filter(entry => entry.pairs.length),saved.facts.observedCandidateDecisions);
+  for (const decision of saved.facts.observedCandidateDecisions) {
+    assert.equal(decision.eligible,false);
+    assert.ok(decision.reasonCodes.includes("insufficient-independent-asr"));
+    const entry = saved.entries.find(item => item.entryId === decision.entryId);
+    assert.equal(entry.counts.phrase,1);
+    assert.equal(entry.contexts.left[0].count,1);
+    assert.equal(entry.contexts.right[0].count,1);
+  }
+  assert.ok(saved.facts.observedCandidateDecisions.find(entry => entry.entryId === "corpus-푼")
+    .reasonCodes.includes("standalone-syllable-risk"));
+  const samples = json("../scripts/fixtures/caption-context-zeroth.json").rows;
+  for (const row of samples) assert.deepEqual(propose([cue(row.hypothesis)]),[],row.id);
+});
+
+test("duplicate speakers, bad provenance and a standalone syllable remain inactive even with phrase support", () => {
+  const [entry] = synthetic.entries;
+  const [pair] = entry.observedAsrPairs;
+  const diagnostic = replacement => compileCaptionDictionary({...synthetic,entries:[replacement]}).diagnostics.entries[0];
+  const sameSpeaker = {...entry,observedAsrPairs:[{...pair,speakers:1,count:10}]};
+  assert.deepEqual(diagnostic(sameSpeaker).reasonCodes,["insufficient-independent-asr"]);
+  const wrongModel = {...entry,observedAsrPairs:[{...pair,revision:"unregistered"}]};
+  assert.deepEqual(diagnostic(wrongModel).reasonCodes,["invalid-asr-provenance"]);
+  const singleSyllable = {...entry,targetTokens:["푼"],observedAsrPairs:[{...pair,heardTokens:["분"]}]};
+  assert.deepEqual(diagnostic(singleSyllable).reasonCodes,["standalone-syllable-risk"]);
 });

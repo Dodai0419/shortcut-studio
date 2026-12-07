@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {approveCaptionCues, captionPhrases, drawCaption, preferredCaptionBreak, splitKoreanCaptionLines} from "../dist/caption-layout.mjs";
+import {approveCaptionCues, captionPhrases, drawCaption, isConfirmedCaptionWord, preferredCaptionBreak,
+  reconcileCaptionWords, splitKoreanCaptionLines} from "../dist/caption-layout.mjs";
 import {approvedSrt} from "../dist/hosted-media.mjs";
 
 const metrics = {width:16,measure:text => [...text].length};
@@ -76,7 +77,7 @@ test("auto paging pauses between spoken phrases and preserves every aligned word
   assert.equal(draft[0].end, 1.16);
   assert.equal(draft[1].start, starts[4]);
   assert.ok(draft[1].text.startsWith("그래서"));
-  assert.deepEqual(draft.flatMap(cue => cue.words), words);
+  assert.deepEqual(draft.flatMap(cue => cue.words),words.map(word => ({...word,alignmentState:"aligned",origin:"asr"})));
 });
 
 test("manual captions retain explicit layout and authored cue times", () => {
@@ -105,13 +106,16 @@ test("a dependent noun can rejoin its phrase across nearby draft segments", () =
   assert.equal(draft[0].end, 2.6);
 });
 
-test("review edits preserve the approved text and invalidate old word alignment", () => {
+test("review edits invalidate only the changed word and preserve the remaining anchor and cue bounds", () => {
   const original = [{id:"cue-1",start:0,end:2,text:"개음 선포",words:[
     {text:"개음",start:.2,end:.5,timing:"aligned"},{text:"선포",start:1,end:1.3,timing:"aligned"},
   ]}];
   const revised = [{...original[0],text:"계엄 선포"}];
   const result = approveCaptionCues(revised,3,metrics,original);
-  assert.deepEqual(result[0].words,[]);
+  assert.deepEqual(result[0].words,[
+    {text:"계엄",start:null,end:null,timing:"invalidated",alignmentState:"invalidated",origin:"editor"},
+    {text:"선포",start:1,end:1.3,timing:"aligned",alignmentState:"aligned",origin:"asr"},
+  ]);
   assert.equal(original[0].text,"개음 선포");
   assert.match(approvedSrt(result),/00:00:00,000 --> 00:00:02,000\n계엄 선포/);
 });
@@ -130,7 +134,7 @@ test("highlight follows a timed word, with no highlight in pauses or estimates",
     fillText(text){ writes.push([text,this.fillStyle]); },
   };
   const cue = {start:0,end:2,rows:[["먼저","말한다"]],words:[
-    {text:"먼저",start:.5,end:.8},{text:"말한다",start:1.3,end:1.6},
+    {text:"먼저",start:.5,end:.8,timing:"aligned"},{text:"말한다",start:1.3,end:1.6,timing:"aligned"},
   ]};
   const canvas = {width:720,height:1280};
   const style = {accent:"#58e3d2",highlight:true};
@@ -140,4 +144,53 @@ test("highlight follows a timed word, with no highlight in pauses or estimates",
   assert.deepEqual(writes.splice(0),[["먼저","#fff"],["말한다","#fff"]]);
   drawCaption(ctx,canvas,{...cue,words:[]},1.45,style,{layout:"panel"});
   assert.deepEqual(writes,[["먼저","#fff"],["말한다","#fff"]]);
+});
+
+test("one missing or corrupt model time leaves the other real word ranges intact", () => {
+  const original = {start:0,end:4,text:"나는 다시 아주 빨리 말합니다.",words:[
+    {text:"나는",start:.1,end:.45,timing:"model"}, {text:"다시",start:.5,end:3.6,timing:"model"},
+    {text:"아주",start:null,end:null,timing:"model"}, {text:"빨리",start:2.1,end:2.5,timing:"aligned",origin:"forced-aligner"},
+    {text:"말합니다.",start:2.8,end:3.4,timing:"model"},
+  ]};
+  const [draft] = captionPhrases([original],4,{...metrics,width:40});
+  assert.equal(draft.text,original.text);
+  assert.equal(draft.timing,"partial");
+  assert.deepEqual(draft.words.map(({start,end,alignmentState}) => [start,end,alignmentState]),[
+    [.1,.45,"aligned"],[null,null,"estimated"],[null,null,"estimated"],[2.1,2.5,"aligned"],[2.8,3.4,"aligned"],
+  ]);
+  assert.equal(draft.words[3].origin,"forced-aligner");
+  const [approved] = approveCaptionCues([draft],4,{...metrics,width:40},[draft]);
+  assert.deepEqual(approved.words,draft.words);
+  assert.deepEqual([draft.start,draft.end],[0,4]);
+});
+
+test("sparse words never attach a repeated, unindexed token to an arbitrary occurrence", () => {
+  const cue = {start:0,end:4,text:"다시 왔고 다시 갑니다.",words:[
+    {text:"다시",start:1.3,end:1.6,timing:"model"},{text:"갑니다.",start:2,end:2.5,timing:"model"},
+  ]};
+  const [draft] = captionPhrases([cue],4,{...metrics,width:40});
+  assert.deepEqual(draft.words.map(word => word.start),[null,null,null,2]);
+  cue.words[0].tokenIndex=2;
+  const [indexed] = captionPhrases([cue],4,{...metrics,width:40});
+  assert.deepEqual(indexed.words.map(word => word.start),[null,null,1.3,2]);
+});
+
+test("merging edited tokens leaves neighbors timed and does not highlight missing words", () => {
+  const cue = {start:0,end:3,text:"저는 제 명대 사유가 없어요",words:["저는","제","명대","사유가","없어요"]
+    .map((text,index) => ({text,start:index * .5,end:index * .5 + .3,timing:"model"}))};
+  const revised = "저는 제명될 사유가 없어요";
+  const words = reconcileCaptionWords(cue,revised);
+  assert.deepEqual(words.map(word => word.start),[0,null,1.5,2]);
+  assert.equal(words[1].alignmentState,"invalidated");
+  const writes = [];
+  const ctx = {save(){},restore(){},translate(){},scale(){},strokeText(){},measureText(text){return {width:text.length};},
+    fillText(text){writes.push([text,this.fillStyle]);}};
+  const caption = {rows:[revised.split(" ")],words};
+  const canvas = {width:720,height:1280};
+  const style = {accent:"#58e3d2",highlight:true};
+  drawCaption(ctx,canvas,caption,.6,style,{layout:"panel"});
+  assert.ok(writes.splice(0).every(([,color]) => color === "#fff"));
+  drawCaption(ctx,canvas,caption,1.6,style,{layout:"panel"});
+  assert.deepEqual(writes.filter(([,color]) => color !== "#fff"),[["사유가","#58e3d2"]]);
+  assert.equal(isConfirmedCaptionWord({timing:"model",start:0,end:1,alignmentState:"invalidated"}),false);
 });

@@ -38,8 +38,10 @@ async function scoreTokens(ids, span, maskToken, model, Tensor) {
   return scores.data.reduce((sum, value) => sum + value, 0) / span.length;
 }
 
-async function scorePairs(pairs) {
-  if (!Array.isArray(pairs) || !pairs.length || pairs.length > MAX_PAIRS) return null;
+let resources;
+let session;
+
+async function prepare() {
   const [ort, { AutoTokenizer, env }] = await Promise.all([
     import(ONNX_RUNTIME),
     import(TRANSFORMERS + "transformers.min.js"),
@@ -52,7 +54,13 @@ async function scorePairs(pairs) {
   env.localModelPath = MODEL_ROOT.href;
 
   const tokenizer = await AutoTokenizer.from_pretrained(MODEL_NAME, { local_files_only: true });
-  if (!Number.isInteger(tokenizer.mask_token_id)) return null;
+  if (!Number.isInteger(tokenizer.mask_token_id)) throw new Error("Unusable tokenizer");
+  return {ort,tokenizer};
+}
+
+async function scorePairs(pairs) {
+  if (!Array.isArray(pairs) || !pairs.length || pairs.length > MAX_PAIRS) return null;
+  const {ort,tokenizer} = await (resources ??= prepare());
 
   const eligible = pairs.map(pair => {
     if (!pair || !["before", "after"].every(key => typeof pair[key] === "string" &&
@@ -70,9 +78,9 @@ async function scorePairs(pairs) {
   });
   if (!eligible.some(Boolean)) return eligible;
 
-  const model = await ort.InferenceSession.create(new URL(MODEL_NAME + "/model.onnx", MODEL_ROOT).href, {
+  const model = await (session ??= ort.InferenceSession.create(new URL(MODEL_NAME + "/model.onnx", MODEL_ROOT).href, {
     executionProviders: ["wasm"],
-  });
+  }));
   const scores = [];
   for (const pair of eligible) {
     if (!pair) {
@@ -86,10 +94,11 @@ async function scorePairs(pairs) {
   return scores;
 }
 
-self.addEventListener("message", async event => {
+self.addEventListener("message", async ({data}) => {
+  if (!data?.requestId) return;
   try {
-    self.postMessage(await scorePairs(event.data));
+    self.postMessage({requestId:data.requestId,scores:await scorePairs(data.pairs)});
   } catch {
-    self.postMessage(null);
+    self.postMessage({requestId:data.requestId,scores:null});
   }
-}, { once: true });
+});

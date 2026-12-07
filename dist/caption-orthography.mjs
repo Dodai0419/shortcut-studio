@@ -1,4 +1,5 @@
 import init, {lint_context_json} from "./vendor/geullint/geullint_wasm.mjs";
+import {captionWordTiming, reconcileCaptionWords} from "./caption-layout.mjs";
 
 const automaticRules = new Map([
   ["spelling.lexical.myeochil", new Map([["몇일", "며칠"]])],
@@ -10,6 +11,12 @@ const automaticRules = new Map([
   ["grammar.conjugation.dwae-to-doe", new Map([["돼는", "되는"], ["돼고", "되고"], ["됀", "된"]])],
 ]);
 const particles = /^(?:에게서|에서는|에게|에서|으로|부터|까지|보다|처럼|하고|이랑|라는|이라고|이라면|이나|이며|은|는|이|가|을|를|와|과|의|에|도|로|만|랑|나)?$/u;
+const quotationMarks = new Map([["‘","’"],["“","”"],["「","」"],["『","』"],["《","》"],["〈","〉"],["«","»"],["‹","›"],["'","'"],['"','"']]);
+const closingMarks = new Set([...quotationMarks.values()].filter(mark => !quotationMarks.has(mark)));
+const nameBeforeTitle = /[가-힣]{2,16}(?=[ \t]*(?:씨|님|작가|기자|대표|교수|팀장|박사|브랜드)(?:은|는|이|가|께|과|의|와|에게|를|을|도)?(?![가-힣]))/gu;
+const numberOrUnit = /[+−-]?\p{N}+(?:[.,:/~−–-]\p{N}+)*(?:[백천만억조]\p{N}*)*(?:[ \t]*(?:퍼센트|원|달러|유로|명|개|건|번|회|분|초|시|일|년|월|주|배|kg|km|mL|%|％|‰|℃))?|(?<!\p{L})(?:[영공일이삼사오육칠팔구십백천만억조]+|한|두|세|네)[ \t]*(?:억원|만원|원|명|분|초|회|건|년|%|％)(?![가-힣])/gu;
+const foreignWord = /[A-Za-z][A-Za-z0-9]*(?:['’_-][A-Za-z0-9]+)*/gu;
+const negationOrCondition = /(?<![가-힣])(?:(?:안|못)[ \t]+[가-힣]+|(?:아니|아닌|않|없)[가-힣]*|[가-힣]*(?:다면|라면|으면|되면|한다면)|[가-힣]+지[ \t]+않[가-힣]*)(?![가-힣])/gu;
 let engine;
 
 export function prepareOrthography() {
@@ -37,47 +44,60 @@ function byteOffsets(text) {
   return offsets;
 }
 
-function spans(text, terms) {
-  const protectedText = [];
-  for (const term of terms) {
-    let start = text.indexOf(term);
-    while (start !== -1) {
-      protectedText.push({start,end:start + term.length});
-      start = text.indexOf(term,start + term.length);
+function quotedRanges(text) {
+  const spans = [], stack = [];
+  for (const match of text.matchAll(/[‘’“”「」『』《》〈〉«»‹›'"]/gu)) {
+    const mark = match[0], start = match.index;
+    if ((mark === "'" || mark === "’") && /[A-Za-z0-9]/u.test(text[start - 1] || "") &&
+        /[A-Za-z0-9]/u.test(text[start + 1] || "")) continue;
+    if (stack.at(-1)?.close === mark) {
+      const opening = stack.pop();
+      if (!stack.length) spans.push({start:opening.start,end:start + 1,kind:"quote"});
+    } else if (quotationMarks.has(mark)) stack.push({start,close:quotationMarks.get(mark)});
+    else if (closingMarks.has(mark) && !stack.length) spans.push({start:0,end:start + 1,kind:"quote"});
+  }
+  if (stack.length) spans.push({start:stack[0].start,end:text.length,kind:"quote"});
+  return spans;
+}
+
+/** Offsets refer to the original JavaScript string, including multiword registered terms. */
+export function protectedCaptionRanges(text, glossary) {
+  const ranges = quotedRanges(text);
+  const compact = [];
+  let folded = "";
+  for (const {0:part,index} of text.matchAll(/\S/gu)) {
+    const lower = part.toLowerCase();
+    folded += lower;
+    for (let unit = 0; unit < lower.length; unit++) compact.push({start:index,end:index + part.length});
+  }
+  for (const term of koreanGlossary(glossary)) {
+    const key = term.replace(/\s+/gu,"").toLowerCase();
+    for (let at = folded.indexOf(key); at >= 0; at = folded.indexOf(key,at + 1)) {
+      ranges.push({start:compact[at].start,end:compact[at + key.length - 1].end,kind:"glossary"});
     }
   }
-  const quotes = [...text.matchAll(/“[^”]*(?:”|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|『[^』]*(?:』|$)|「[^」]*(?:」|$)/gu)]
-    .map(match => ({start:match.index,end:match.index + match[0].length}));
-  for (const match of text.matchAll(/([가-힣]{2,16})(?=[ \t]*(?:씨|님|작가|기자|대표|교수|팀장|박사|브랜드)(?=$|[^가-힣]))/gu)) {
-    protectedText.push({start:match.index,end:match.index + match[0].length});
+  for (const [pattern,kind] of [[nameBeforeTitle,"name"],[numberOrUnit,"number"],[foreignWord,"foreign"],[negationOrCondition,"meaning"]]) {
+    for (const match of text.matchAll(pattern)) ranges.push({start:match.index,end:match.index + match[0].length,kind});
   }
-  return {protectedText,quotes};
+  return ranges;
 }
 
-function overlaps(edit, ranges) {
+export function overlapsCaptionRanges(edit, ranges) {
   return ranges.some(range => edit.start < range.end && range.start < edit.end);
-}
-
-function sameText(text) {
-  return text.normalize("NFC").replace(/\s+/gu, "");
-}
-
-function endsInRieul(word) {
-  return (word.charCodeAt(word.length - 1) - 0xac00) % 28 === 8;
 }
 
 function localRules(text) {
   const edits = [];
-  for (const match of text.matchAll(/([가-힣]+)께요(?=$|[^가-힣])/gu)) {
-    if (!endsInRieul(match[1])) continue;
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}\p{M}])(할|드릴|볼|갈|올|먹을|읽을|알릴|받을|보낼|연락할|말씀드릴|기다릴)께요(?![가-힣])/gu)) {
     const start = match.index + match[1].length;
-    edits.push({start,end:start + 2,original:"께요",replacement:"게요",kind:"spelling",reason:"어미 ‘-ㄹ게요’의 표기를 다듬었어요."});
+    edits.push({start,end:start + 2,original:"께요",replacement:"게요",kind:"spelling",rule:"ending-lgeyo",reason:"어미 ‘-ㄹ게요’의 표기를 다듬었어요."});
   }
-  for (const match of text.matchAll(/([가-힣]+?)[ \t]*(수)[ \t]*(있|없)(?=[가-힣])/gu)) {
-    if (!endsInRieul(match[1])) continue;
-    const replacement = `${match[1]} 수 ${match[3]}`;
+  // In Korean, identical syllables can be a name or a noun. Only present known
+  // modal forms for review, and never infer from a final consonant alone.
+  for (const match of text.matchAll(/(?<![\p{L}\p{N}\p{M}])(할|될|갈|올|볼|쓸|먹을|읽을|만들|바꿀)[ \t]*수[ \t]*(있[가-힣]*|없[가-힣]*)(?![\p{L}\p{M}])/gu)) {
+    const replacement = `${match[1]} 수 ${match[2]}`;
     if (match[0] !== replacement) edits.push({start:match.index,end:match.index + match[0].length,
-      original:match[0],replacement,kind:"spacing",reason:"의존 명사 ‘수’의 띄어쓰기를 다듬었어요."});
+      original:match[0],replacement,kind:"spacing",rule:"modal-su-spacing",reason:"‘수’가 가능성을 나타내는 의존 명사인지 확인해 주세요."});
   }
   return edits;
 }
@@ -94,7 +114,7 @@ function lintEdits(text, lint) {
     const replacement = rule?.get(original);
     if (start === undefined || end === undefined || !replacement || issue.original !== original || issue.safety !== "safe" ||
         !issue.suggestions?.some(item => item.text === replacement && item.safety === "safe")) continue;
-    edits.push({start,end,original,replacement,kind:"spelling",reason:`‘${original}’의 표기 교정 후보는 ‘${replacement}’입니다.`});
+    edits.push({start,end,original,replacement,kind:"spelling",rule:issue.ruleId,reason:`‘${original}’의 표기 교정 후보는 ‘${replacement}’입니다.`});
   }
   return edits;
 }
@@ -113,12 +133,12 @@ function termEdit(text, glossary, protectedText) {
   const terms = glossary.filter(term => /^[가-힣]{2,12}$/u.test(term));
   for (const token of text.matchAll(/[가-힣]{2,18}/gu)) {
     const original = token[0], start = token.index, end = start + original.length;
-    if (overlaps({start,end},protectedText)) continue;
+    if (overlapsCaptionRanges({start,end},protectedText)) continue;
     const candidates = terms.filter(term => particles.test(original.slice(term.length)) && oneSyllableApart(original.slice(0,term.length),term));
     if (candidates.length !== 1) continue;
     const [term] = candidates;
     return {start,end,original,replacement:term + original.slice(term.length),kind:"term",
-      reason:`등록 용어 ‘${term}’에 가까운 발음이에요. 원음을 듣고 확인하세요.`};
+      rule:"glossary-pronunciation",reason:`등록 용어 ‘${term}’에 가까운 발음이에요. 원음을 듣고 확인하세요.`};
   }
   return null;
 }
@@ -165,11 +185,11 @@ export function audioTermProposal(cue, glossary, decoded) {
   const secondWords = String(decoded || "").normalize("NFC").match(/[가-힣]{2,18}/gu) || [];
   const countTerm = (words,term) => words.filter(word => word.startsWith(term) && particles.test(word.slice(term.length))).length;
   const significant = terms.filter(term => countTerm(secondWords,term) > countTerm(firstWords.map(match => match[0]),term));
-  const {protectedText} = spans(cue.text,terms);
+  const protectedText = protectedCaptionRanges(cue.text,terms);
   const picks = [];
   for (const token of firstWords) {
     const original = token[0], start = token.index, end = start + original.length;
-    if (overlaps({start,end},protectedText)) continue;
+    if (overlapsCaptionRanges({start,end},protectedText)) continue;
     for (const term of significant) {
       const suffix = original.slice(term.length);
       const stem = original.slice(0,term.length);
@@ -183,7 +203,9 @@ export function audioTermProposal(cue, glossary, decoded) {
   if (!match || picks[1]?.distance === match.distance) return null;
   return {id:`${cue.id}-audio`,text:patched(cue.text,[match]),expectedText:cue.text,kind:"audio",
     reason:`등록 용어 ‘${match.term}’ 정보를 참고해 같은 음성을 다시 인식했어요. 원음을 듣고 확인하세요.`,
-    start:cue.start,end:cue.end,status:"pending"};
+    start:cue.start,end:cue.end,status:"pending",rule:"glossary-audio-recheck",
+    range:{start:match.start,end:match.end},replacement:match.replacement,
+    ...(Number.isSafeInteger(cue.transcriptRevision) ? {transcriptRevision:cue.transcriptRevision} : {})};
 }
 
 function patched(text, edits) {
@@ -194,34 +216,42 @@ function patched(text, edits) {
 }
 
 /** Apply only small spelling/surface rules. Ambiguous terms and quotations are reviewable candidates. */
-export function reviewKoreanCue(cue, glossary, {lint = null, allowAuto = true, canApply = () => true} = {}) {
-  const source = cue.text;
+export function reviewKoreanCue(cue, glossary, {lint = null, allowAuto = true, canApply = () => true,
+  transcriptRevision = cue?.transcriptRevision} = {}) {
+  if (typeof cue?.text !== "string" || cue.reviewed || cue.approved || cue.timing === "manual") return cue;
+  const source = cue.text.normalize("NFC");
   if (!/[가-힣]/u.test(source)) return cue;
   const terms = koreanGlossary(glossary);
-  const {protectedText,quotes} = spans(source,terms);
+  const protection = protectedCaptionRanges(source,terms);
   let modelEdits = [];
   try { modelEdits = lintEdits(source,lint); } catch { /* Keep the independent surface rules. */ }
   const edits = [...modelEdits,...localRules(source)];
   const accepted = [];
-  let review = null;
+  const pending = [];
+  const revision = Number.isSafeInteger(transcriptRevision) ? {transcriptRevision} : {};
   for (const edit of edits) {
-    if (overlaps(edit,protectedText) || overlaps(edit,accepted)) continue;
-    if (edit.kind === "spacing" && sameText(edit.original) !== sameText(edit.replacement)) continue;
-    if (allowAuto && !overlaps(edit,quotes) && accepted.length < 5 && canApply(patched(source,[...accepted,edit]))) accepted.push(edit);
-    else review ??= edit;
+    if (overlapsCaptionRanges(edit,protection.filter(range => range.kind !== "quote" && range.kind !== "meaning")) ||
+        overlapsCaptionRanges(edit,accepted)) continue;
+    if (edit.kind === "spelling" && allowAuto && !overlapsCaptionRanges(edit,protection) && accepted.length < 5 &&
+        canApply(patched(source,[...accepted,edit]))) accepted.push(edit);
+    else if (!overlapsCaptionRanges(edit,pending)) pending.push(edit);
   }
   const text = patched(source,accepted);
-  const ambiguous = termEdit(text,terms,spans(text,terms).protectedText);
-  if (review && !overlaps(review,accepted)) {
+  const ambiguous = termEdit(text,terms,protectedCaptionRanges(text,terms));
+  const reflow = pending.filter(edit => !overlapsCaptionRanges(edit,accepted)).map(review => {
     const delta = accepted.filter(edit => edit.end <= review.start)
       .reduce((sum,edit) => sum + edit.replacement.length - edit.original.length,0);
-    review = {...review,start:review.start + delta,end:review.end + delta};
-  } else review = null;
-  const checked = ambiguous || review;
-  const corrections = checked && text.slice(checked.start,checked.end) === checked.original
-    ? [{id:`${cue.id}-ko`,text:patched(text,[checked]),expectedText:text,kind:checked.kind,reason:checked.reason,
-      start:cue.start,end:cue.end,status:"pending"}] : [];
-  return {...cue,text,corrections,
-    ...(accepted.length ? {originalText:cue.originalText ?? source,words:[],timing:"estimated",
-      orthography:accepted.map(({original,replacement,kind}) => ({original,replacement,kind}))} : {})};
+    return {...review,start:review.start + delta,end:review.end + delta};
+  });
+  const proposals = [...(ambiguous ? [ambiguous] : []),...reflow]
+    .filter(edit => text.slice(edit.start,edit.end) === edit.original).slice(0,5)
+    .map((edit,index) => ({id:`${cue.id}-ko-${index + 1}`,text:patched(text,[edit]),expectedText:text,kind:edit.kind,reason:edit.reason,
+      start:cue.start,end:cue.end,status:"pending",rule:edit.rule,range:{start:edit.start,end:edit.end},replacement:edit.replacement,...revision}));
+  const existing = Array.isArray(cue.corrections) ? cue.corrections : [];
+  const corrections = [...existing,...proposals.filter(proposal => !existing.some(item => item.expectedText === proposal.expectedText && item.text === proposal.text))];
+  if (!accepted.length && source === cue.text) return {...cue,corrections};
+  const words = reconcileCaptionWords(cue,text,{preserveSurface:true});
+  return {...cue,text,corrections,originalText:cue.originalText ?? cue.text,words,timing:captionWordTiming(words),
+    orthography:[...(cue.orthography || []),...accepted.map(({start,end,original,replacement,kind,rule}) =>
+      ({range:{start,end},original,replacement,kind,rule,status:"applied",...revision}))]};
 }

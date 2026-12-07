@@ -1,17 +1,8 @@
 import {disassembleCompleteCharacter} from "./vendor/es-hangul/index.mjs";
-import {koreanGlossary} from "./caption-orthography.mjs";
+import {koreanGlossary,overlapsCaptionRanges,protectedCaptionRanges} from "./caption-orthography.mjs";
 import {CONTEXT_TRAINED} from "./caption-context-trained.mjs";
 
-// The server reads this data as JSON as well. Inferred collocations come from
-// a separate lexicon. These anchors and observed examples are already reviewed.
-export const PHONETIC_CONTEXT_SEEDS = [
-  {"id":"dismissal-cause","target":"제명될","aliases":["제 명대"],"right":["사유"],"blockers":["대학교","대학명","명대사","작품","책 제목"],"source":"curated-context"},
-  {"id":"scatter-phrase","target":"뿔뿔이","aliases":["물뿌리","뿔뿌리"],"left":["국회의원들이 다","의원들이 모두","의원들이 다","사람들이 다","사람들이","학생들이","시민들이","관중이"],"right":["흩어"],"blockers":["호스","물총","분무","물뿌리개","화분","스프링클러"],"source":"curated-context"},
-  {"id":"negotiation-phrase","target":"이견을","aliases":["이경을"],"left":["협상에서","협의에서","회담에서","양측의","서로의"],"right":["좁혀","좁혔","좁히"],"blockers":["카메라","화각","렌즈","촬영"],"source":"curated-context"},
-  {"id":"outline-phrase","target":"윤곽이","aliases":["윤각이"],"left":["사건의","계획의","사업의","정책의","전체적인","구체적인"],"right":["드러나","드러났","드러난"],"source":"curated-context"},
-  {"id":"help-phrase","target":"벗고","aliases":["벋고"],"left":["발"],"right":["나서","나섰"],"blockers":["발을 뻗","신발","발가락"],"source":"curated-context"},
-  {"id":"joint-discussion","target":"맞대고","aliases":["맞데고"],"left":["머리를"],"right":["논의","의논","상의","토론"],"source":"curated-context"}
-];
+export const PHONETIC_CONTEXT_SEEDS = CONTEXT_TRAINED.seeds;
 
 const sentenceEnd = /[.!?…。！？][”’"')\]」』]*\s*$/u;
 const quotation = /["'“”‘’«»「」『』〈〉《》]/u;
@@ -67,61 +58,114 @@ function matches(actual, expected) {
   return actual === expected || (expected.length >= 2 && actual?.startsWith(expected));
 }
 
-function matchingAnchor(anchors, words, boundary, side) {
+function matchingAnchor(anchors, words, boundary, side, exact) {
   for (const phrase of anchors) {
     const from = side === "left" ? boundary - phrase.length : boundary;
-    if (from >= 0 && phrase.every((term, i) => matches(words[from + i]?.term,term))) {
+    if (from >= 0 && phrase.every((term, i) => exact ? words[from + i]?.term === term : matches(words[from + i]?.term,term))) {
       return {from,to:from + phrase.length,phrase:phrase.join(" ")};
     }
   }
   return null;
 }
 
-function corpusRows(trained, alreadyCurated, observedPairs) {
-  if (trained?.version !== 1) return [];
-  return Object.entries(trained.candidates || {}).flatMap(([target, entry]) => {
-    if (!safeText(target) || alreadyCurated.has(key(target)) || (entry.observed || 0) < 2 || !observedPairs.has(key(target))) return [];
-    const anchors = side => (entry.neighbors || []).filter(([direction,term,count]) => direction === side &&
-      safeText(term) && count >= 3).sort((a,b) => b[2] - a[2]).slice(0,5).map(([,term]) => term);
-    const left = anchors("left"), right = anchors("right");
-    if (!left.length || !right.length) return [];
-    return [{id:`corpus-${target}`,target,left,right,source:"corpus-collocation"}];
-  });
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
+const safeTokens = (tokens,minimum = 1) => Array.isArray(tokens) && tokens.length >= 1 && tokens.length <= 2 &&
+  tokens.every(token => typeof token === "string" && /^[가-힣]+$/u.test(token)) &&
+  tokens.join("").length >= minimum && tokens.join("").length <= 14;
+
+function validAsrPair(pair, sources) {
+  return safeTokens(pair?.heardTokens) && [pair.count,pair.speakers,pair.utterances].every(positiveInteger) &&
+    pair.speakers <= pair.utterances && pair.utterances <= pair.count &&
+    [pair.sourceId,pair.modelId,pair.revision].every(value => typeof value === "string" && value.length > 0) &&
+    sources.get(pair.sourceId)?.modelId === pair.modelId && sources.get(pair.sourceId)?.revision === pair.revision;
 }
 
-export function compilePhoneticDictionary(entries = PHONETIC_CONTEXT_SEEDS, trained = CONTEXT_TRAINED) {
-  const curated = Array.isArray(entries) ? entries : [];
-  const curatedKeys = new Set(curated.map(entry => key(entry?.target)));
-  const observedPairs = new Map();
-  for (const pair of trained?.confusions || []) {
-    if (safeText(pair?.source) && safeText(pair?.target) && Number.isSafeInteger(pair.count) && pair.count > 0) {
-      const target = key(pair.target);
-      if (!observedPairs.has(target)) observedPairs.set(target,new Map());
-      observedPairs.get(target).set(key(pair.source),pair.count);
+function qualifyEntry(entry, curatedKeys, policy, sources) {
+  const target = safeTokens(entry?.targetTokens) ? entry.targetTokens.join(" ") : "";
+  const anchors = side => (entry?.contexts?.[side] || []).filter(item => safeTokens(item?.tokens,2) &&
+    positiveInteger(item.count) && item.count >= (policy.minimumContextCount ?? 3)).map(item => item.tokens.join(" "));
+  const left = anchors("left"), right = anchors("right");
+  const reasonCodes = [];
+  if (!target || typeof entry.entryId !== "string" || !entry.entryId) reasonCodes.push("invalid-target");
+  else if (key(target).length === 1) reasonCodes.push("standalone-syllable-risk");
+  if (target && curatedKeys.has(key(target))) reasonCodes.push("already-curated-target");
+  const count = entry?.counts?.phrase;
+  if (!positiveInteger(count) || count < (policy.minimumPhraseCount ?? 2)) reasonCodes.push("insufficient-phrase-observations");
+  if (!left.length || !right.length) reasonCodes.push("insufficient-bilateral-context");
+  const pairs = entry?.observedAsrPairs || [];
+  if (!pairs.length) reasonCodes.push("no-observed-asr");
+  let validPairs = 0;
+  const observed = new Map();
+  const pairDecisions = pairs.map(pair => {
+    const reasons = [];
+    if (!validAsrPair(pair,sources) || pair.heardTokens.join("") === key(target)) reasons.push("invalid-asr-provenance");
+    else {
+      validPairs++;
+      if (pair.heardTokens.join("").length === 1) reasons.push("standalone-syllable-risk");
+      if (pair.count < (policy.minimumAsrCount ?? 2) || pair.speakers < (policy.minimumAsrSpeakers ?? 2) ||
+          pair.utterances < (policy.minimumAsrUtterances ?? 2)) reasons.push("insufficient-independent-asr");
+      if (!reasons.length) observed.set(pair.heardTokens.join(" "),pair);
+    }
+    return {heardTokens:pair?.heardTokens || [],reasonCodes:reasons};
+  });
+  if (pairs.length && !observed.size) reasonCodes.push(...pairDecisions.flatMap(pair => pair.reasonCodes));
+  const reasons = [...new Set(reasonCodes)];
+  return {target,left,right,observed,validPairs,diagnosis:{entryId:entry?.entryId,targetTokens:entry?.targetTokens || [],
+    eligible:!reasons.length,reasonCodes:reasons,pairs:pairDecisions}};
+}
+
+/** Return both the searchable rows and the policy decisions behind them. */
+export function compileCaptionDictionary(data = CONTEXT_TRAINED, {seeds} = {}) {
+  const trained = data?.version === 2 ? data : {};
+  const entries = trained.entries || [];
+  const authored = seeds ?? trained.seeds ?? [];
+  const curated = (Array.isArray(authored) ? authored : []).filter(seed => safeText(seed?.target) &&
+    typeof seed.id === "string" && seed.id && (phrases(seed.left).length || phrases(seed.right).length));
+  const curatedKeys = new Set(curated.map(entry => key(entry.target)));
+  const corpusByTarget = new Map(entries.filter(entry => safeTokens(entry?.targetTokens))
+    .map(entry => [entry.targetTokens.join(" "),entry]));
+  const sources = new Map((trained.sources || []).map(source => [source.id,source]));
+  const diagnostics = {candidateEntries:entries.length,curatedSeedCount:curated.length,
+    validObservedAsrPairs:0,activeLearnedCandidates:0,exclusionReasonCounts:{},entries:[]};
+  const rows = curated.map(seed => ({...seed,corpus:corpusByTarget.get(normalized(seed.target))}));
+  for (const entry of entries) {
+    const {target,left,right,observed,validPairs,diagnosis} = qualifyEntry(entry,curatedKeys,trained.policy || {},sources);
+    diagnostics.validObservedAsrPairs += validPairs;
+    diagnostics.entries.push(diagnosis);
+    for (const reason of diagnosis.reasonCodes) {
+      diagnostics.exclusionReasonCounts[reason] = (diagnostics.exclusionReasonCounts[reason] || 0) + 1;
+    }
+    if (diagnosis.eligible) {
+      diagnostics.activeLearnedCandidates++;
+      rows.push({id:entry.entryId,target,left,right,source:"corpus-collocation",corpus:entry,observed,learned:true});
     }
   }
   const leftIndex = new Map(), rightIndex = new Map();
-  for (const entry of [...curated,...corpusRows(trained,curatedKeys,observedPairs)]) {
-    if (!safeText(entry?.target) || typeof entry.id !== "string" || !entry.id) continue;
+  for (const entry of rows) {
     const left = phrases(entry.left), right = phrases(entry.right);
-    if (!left.length && !right.length) continue;
     const target = normalized(entry.target);
     const aliases = new Set(phrases(entry.aliases).map(phrase => phrase.join("")));
     const row = {id:entry.id,target,targetKey:key(target),sounds:phonemes(key(target)), aliases,left,right,
-      observed:observedPairs.get(key(target)) || new Map(), blockers:phrases(entry.blockers).map(phrase => phrase.join(" ")),
-      source:typeof entry.source === "string" ? entry.source : "curated-context",
-      corpus:trained?.candidates?.[target]};
+      observed:entry.observed || new Map(), blockers:phrases(entry.blockers).map(phrase => phrase.join(" ")),
+      source:entry.learned ? "corpus-collocation" : "curated-context", learned:Boolean(entry.learned),corpus:entry.corpus};
     const index = right.length ? rightIndex : leftIndex;
     for (const prefix of new Set((right.length ? right : left).map(phrase => (right.length ? phrase[0] : phrase.at(-1))[0]))) {
       if (!index.has(prefix)) index.set(prefix,[]);
       index.get(prefix).push(row);
     }
   }
-  return {leftIndex,rightIndex};
+  return {dictionary:{leftIndex,rightIndex},diagnostics};
 }
+
+export function compilePhoneticDictionary(entries = PHONETIC_CONTEXT_SEEDS, trained = CONTEXT_TRAINED) {
+  return compileCaptionDictionary(trained,{seeds:entries}).dictionary;
+}
+
+const defaultDictionary = compileCaptionDictionary().dictionary;
 
 function shareContext(left, right) {
   if (typeof left?.text !== "string" || typeof right?.text !== "string" || sentenceEnd.test(left.text)) return false;
+  if ([left.timing,right.timing].some(timing => ["manual","imported","approved"].includes(timing))) return false;
   const gap = right.start - left.end;
   return Number.isFinite(gap) && gap >= 0 && gap <= .65 &&
     (left.speakerId ?? left.speaker ?? null) === (right.speakerId ?? right.speaker ?? null) &&
@@ -141,40 +185,41 @@ function guarded(cue, context) {
 }
 
 function corpusSupport(row, words, start, end) {
-  const neighbors = {left:words[start - 1]?.term, right:words[end]?.term};
-  const relations = Array.isArray(row.corpus?.neighbors) ? row.corpus.neighbors : [];
-  return relations.reduce((sum, [side,word,count]) => sum + (neighbors[side] === word ? count : 0),0);
+  return ["left","right"].reduce((total,side) => total + (row.corpus?.contexts?.[side] || []).reduce((sum,item) =>
+    sum + (matchingAnchor([item.tokens],words,side === "left" ? start : end,side,true) ? item.count : 0),0),0);
 }
 
-function candidate(row, words, start, end, cue, cueIndex, context, registeredTerms) {
-  const left = matchingAnchor(row.left,words,start,"left");
-  const right = matchingAnchor(row.right,words,end,"right");
+function candidate(row, words, start, end, cue, cueIndex, context, registeredTerms, protectedRanges) {
+  const left = matchingAnchor(row.left,words,start,"left",row.learned);
+  const right = matchingAnchor(row.right,words,end,"right",row.learned);
   if ((row.left.length && !left) || (row.right.length && !right) || row.blockers.some(word => context.includes(word))) return null;
   if (row.id === "dismissal-cause" && !dismissalCause.test(words[end]?.term)) return null;
   const from = words[start].from, to = words[end - 1].to;
+  if (overlapsCaptionRanges({start:from,end:to},protectedRanges)) return null;
   const heard = cue.text.slice(from,to);
   if (!safeText(heard) || protectedPolarity.test(heard) || protectedPolarity.test(row.target)) return null;
   const heardKey = key(heard);
   if (heardKey === row.targetKey || registeredTerms.some(term => heardKey.includes(term) || term === row.targetKey)) return null;
-  const observedCount = row.observed.get(heardKey) || 0;
-  if (row.source === "corpus-collocation" && !observedCount) return null;
-  const known = row.aliases.has(heardKey) || observedCount > 0;
+  const observedAsr = row.observed.get(normalized(heard)) || null;
+  if (row.learned && !observedAsr) return null;
+  const aliasMatch = row.aliases.has(heardKey);
+  const known = aliasMatch || Boolean(observedAsr);
   const rawDistance = distance(phonemes(heardKey),row.sounds);
   const contextSupport = Number(Boolean(left)) + Number(Boolean(right));
   if (!known && (rawDistance > (contextSupport === 2 ? 1.12 : .88) || Math.abs(heardKey.length - row.targetKey.length) > 1)) return null;
   const contextCueIndices = [...new Set(words.slice(left?.from ?? start,right?.to ?? end).map(word => word.owner))];
   const exact = row.id === "dismissal-cause" && row.source === "curated-context" && row.targetKey === "제명될" && heardKey === "제명대";
-  const verifiedQuestion = exact && verifiedDismissalQuestion.test(cue.text);
-  if (!exact && protectedPolarity.test(context)) return null;
+  const verifiedQuestion = exact && verifiedDismissalQuestion.test(context);
+  if (!verifiedQuestion && protectedPolarity.test(context)) return null;
   const sameSentence = [cue.text.slice(0,from).split(/[.!?…。！？]/u).at(-1),
     cue.text.slice(from).split(/[.!?…。！？]/u)[0]].join("");
   const autoEligible = exact && known && contextCueIndices.length === 1 && dismissalCause.test(words[end]?.term) &&
     (verifiedQuestion || (!protectedPolarity.test(context) && legal.test(sameSentence)));
   const measured = corpusSupport(row,words,start,end);
-  const lexicalSupport = Number.isSafeInteger(row.corpus?.observed) ? row.corpus.observed : 0;
-  const evidence = {rule:row.id,source:observedCount ? "aligned-asr" : row.source,
+  const lexicalSupport = row.corpus?.counts?.phrase || 0;
+  const evidence = {rule:row.id,source:row.source,observedAsr,
     matched:heard,correction:row.target,distance:Number(rawDistance.toFixed(3)),contextSupport,
-    corpusSupport:measured,lexicalSupport,observedCount,aliasMatch:known,contextCueIndices,span:{from,to},autoEligible};
+    corpusSupport:measured,lexicalSupport,observedCount:observedAsr?.count || 0,aliasMatch,contextCueIndices,span:{from,to},autoEligible};
   const anchors = [left?.phrase,right?.phrase].filter(Boolean).join(" · ");
   return {cueIndex, cueId:cue.id ?? null, original:cue.text,
     replacement:cue.text.slice(0,from) + row.target + cue.text.slice(to),
@@ -186,7 +231,8 @@ function candidate(row, words, start, end, cue, cueIndex, context, registeredTer
 /** Return a minimal edit in a single cue. Adjacent cues are evidence only. */
 export function proposePhoneticContextRepairs(cues, {dictionary, glossary, trained} = {}) {
   if (!Array.isArray(cues)) return [];
-  const compiled = dictionary?.leftIndex instanceof Map ? dictionary : compilePhoneticDictionary(dictionary,trained);
+  const compiled = dictionary?.leftIndex instanceof Map ? dictionary : dictionary === undefined && trained === undefined ?
+    defaultDictionary : compilePhoneticDictionary(dictionary,trained);
   const registeredTerms = koreanGlossary(glossary).map(key).filter(Boolean);
   const proposals = [];
   for (const [cueIndex,cue] of cues.entries()) {
@@ -203,13 +249,14 @@ export function proposePhoneticContextRepairs(cues, {dictionary, glossary, train
       [word.reviewFlags,word.review_flags].flatMap(flags => Array.isArray(flags) ? flags : []).join(" ")))
       .map(word => key(word.text ?? word.word)).filter(Boolean) : [];
     const protectedTerms = [...registeredTerms,...nameFlags];
+    const protectedRanges = protectedCaptionRanges(cue.text,glossary);
     const found = new Map();
     for (let start = left.length; start < boundary; start++) {
       for (let end = start + 1; end <= Math.min(start + 5,boundary); end++) {
         const rows = [...(compiled.leftIndex.get(words[start - 1]?.term[0]) || []),
           ...(compiled.rightIndex.get(words[end]?.term[0]) || [])];
         for (const row of rows) {
-          const edit = candidate(row,words,start,end,cue,cueIndex,context,protectedTerms);
+          const edit = candidate(row,words,start,end,cue,cueIndex,context,protectedTerms,protectedRanges);
           if (edit && (!found.has(edit.replacement) || found.get(edit.replacement).score > edit.score)) found.set(edit.replacement,edit);
         }
       }

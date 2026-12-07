@@ -1,0 +1,134 @@
+[
+  {
+    "id": "dismissal-cause",
+    "target": "제명될",
+    "aliases": [
+      "제 명대"
+    ],
+    "right": [
+      "사유"
+    ],
+    "blockers": [
+      "대학교",
+      "대학명",
+      "명대사",
+      "작품",
+      "책 제목"
+    ],
+    "source": "curated-context"
+  },
+  {
+    "id": "scatter-phrase",
+    "target": "뿔뿔이",
+    "aliases": [
+      "물뿌리",
+      "뿔뿌리"
+    ],
+    "left": [
+      "국회의원들이 다",
+      "의원들이 모두",
+      "의원들이 다",
+      "사람들이 다",
+      "사람들이",
+      "학생들이",
+      "시민들이",
+      "관중이"
+    ],
+    "right": [
+      "흩어"
+    ],
+    "blockers": [
+      "호스",
+      "물총",
+      "분무",
+      "물뿌리개",
+      "화분",
+      "스프링클러"
+    ],
+    "source": "curated-context"
+  },
+  {
+    "id": "negotiation-phrase",
+    "target": "이견을",
+    "aliases": [
+      "이경을"
+    ],
+    "left": [
+      "협상에서",
+      "협의에서",
+      "회담에서",
+      "양측의",
+      "서로의"
+    ],
+    "right": [
+      "좁혀",
+      "좁혔",
+      "좁히"
+    ],
+    "blockers": [
+      "카메라",
+      "화각",
+      "렌즈",
+      "촬영"
+    ],
+    "source": "curated-context"
+  },
+  {
+    "id": "outline-phrase",
+    "target": "윤곽이",
+    "aliases": [
+      "윤각이"
+    ],
+    "left": [
+      "사건의",
+      "계획의",
+      "사업의",
+      "정책의",
+      "전체적인",
+      "구체적인"
+    ],
+    "right": [
+      "드러나",
+      "드러났",
+      "드러난"
+    ],
+    "source": "curated-context"
+  },
+  {
+    "id": "help-phrase",
+    "target": "벗고",
+    "aliases": [
+      "벋고"
+    ],
+    "left": [
+      "발"
+    ],
+    "right": [
+      "나서",
+      "나섰"
+    ],
+    "blockers": [
+      "발을 뻗",
+      "신발",
+      "발가락"
+    ],
+    "source": "curated-context"
+  },
+  {
+    "id": "joint-discussion",
+    "target": "맞대고",
+    "aliases": [
+      "맞데고"
+    ],
+    "left": [
+      "머리를"
+    ],
+    "right": [
+      "논의",
+      "의논",
+      "상의",
+      "토론"
+    ],
+    "source": "curated-context"
+  }
+]

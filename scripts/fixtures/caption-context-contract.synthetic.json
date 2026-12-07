@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "sources": [{"id": "synthetic-test", "modelId": "synthetic-asr", "revision": "test-revision"}],
+  "entries": [
+    {
+      "entryId": "synthetic-multiword",
+      "targetTokens": ["교육부", "장관이"],
+      "counts": {"phrase": 10},
+      "contexts": {
+        "left": [{"tokens": ["따지면"], "count": 3}],
+        "right": [{"tokens": ["이미"], "count": 4}]
+      },
+      "observedAsrPairs": [
+        {"heardTokens": ["교육보장관이"], "count": 2, "speakers": 2, "utterances": 2,
+         "sourceId": "synthetic-test", "modelId": "synthetic-asr", "revision": "test-revision"}
+      ],
+      "origin": "observed-asr"
+    }
+  ],
+  "probe": {
+    "before": "절차를 따지면 교육보장관이 이미 설명했습니다.",
+    "after": "절차를 따지면 교육부 장관이 이미 설명했습니다."
+  }
+}

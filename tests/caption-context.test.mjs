@@ -22,7 +22,7 @@ test("the literal Korean example gets a narrow repair without mutating cues or w
     reason: undefined,
     safety: "suggestion",
     evidence: {
-      rule: "scatter-bbulbburi", contextCueIndices: [1], matched: "물뿌리", correction: "뿔뿔이", autoEligible: true,
+      rule: "scatter-bbulbburi", contextCueIndices: [1], matched: "물뿌리", correction: "뿔뿔이", span:{from:9,to:12},autoEligible: true,
     },
   });
   match(repair.reason, /흩어지/u);
