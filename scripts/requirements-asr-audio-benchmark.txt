@@ -1,0 +1,5 @@
+-r requirements-asr-evaluation.txt
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+numpy==2.3.5
+pyarrow==21.0.0

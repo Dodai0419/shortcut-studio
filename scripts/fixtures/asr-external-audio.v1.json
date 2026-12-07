@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "description": "External, independently transcribed Korean read speech and human-recorded Korean/Japanese code-switching. Audio is downloaded from pinned licensed sources.",
+  "calibrationScriptSha256": [
+    "426d6bbda42dd69be2f51dc1dc546b85889a7af739461ee3265027973190ba1f",
+    "2f0e910187811cbba89fbbecf2552f641b8e626af0845dd6488bbee7699226a6",
+    "d2e578a6416dd648324396c9b32ad27673f7948dc1194b10f4cce75a222e91a1",
+    "c4cdaa059ffc5b89a4fc1d81a18f341f7c0fbe288cf29cd0ae15005d4a82fa30",
+    "981c3998034249bd7c0cd730f8bb2daa95a24076ae183e6ed1361c9cf8c81574",
+    "f62134bf2d47a939d9a2c5ec0ab4c5d67c8be2389e0501c567eab97ad86b680a",
+    "ab44a217e64872f418ae0125220cc06f038dcfb100c8df5ff771b8a8666bcb14",
+    "70591f4f9575357554efe8ec822161c9be5adc6d5e1ff34bcb5b2a26626194f4"
+  ],
+  "models": {
+    "small": {
+      "id": "Systran/faster-whisper-small",
+      "revision": "536b0662742c02347bc0e980a01041f333bce120",
+      "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"
+    },
+    "turbo": {
+      "id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+      "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+    }
+  },
+  "decodeOptions": {
+    "language": "ko",
+    "beam_size": 3,
+    "word_timestamps": true,
+    "vad_filter": true,
+    "vad_parameters": {
+      "min_silence_duration_ms": 380
+    },
+    "condition_on_previous_text": false
+  },
+  "sources": [
+    {
+      "id": "fleurs-ko",
+      "file": "fleurs-reviewed.parquet",
+      "download": "https://huggingface.co/datasets/TeamUNIVA/ko_asr_benchmarks/resolve/987cedce3de1a73ce286789483fa3fb7778e0164/data/fleurs_ko/test-00000-of-00001.parquet",
+      "upstream": "https://huggingface.co/datasets/google/fleurs",
+      "license": "CC BY 4.0 original (Conneau et al.) and reviewed derivative (TeamUNIVA)",
+      "sha256": "3e4a9ee8abd2233f7b37db530f824ec0e5c13fae829346a9f28201782e30f045",
+      "idField": "id",
+      "writtenField": "text_itn",
+      "spokenField": "text_tn",
+      "durationField": "duration",
+      "genres": "read-speech",
+      "speakerMetadata": "Official Korean test split; contributor identity is not available in the pinned derivative."
+    },
+    {
+      "id": "common-voice-ko",
+      "file": "common-voice-reviewed.parquet",
+      "download": "https://huggingface.co/datasets/TeamUNIVA/ko_asr_benchmarks/resolve/987cedce3de1a73ce286789483fa3fb7778e0164/data/common_voice_ko/test-00000-of-00001.parquet",
+      "upstream": "https://commonvoice.mozilla.org/",
+      "license": "CC0 1.0 original Mozilla Common Voice Scripted Speech 26.0, CC BY 4.0 reviewed derivative (TeamUNIVA)",
+      "sha256": "ff79b810e6225bb97b8f159b89e85f6160013a1e20a626fd41cc2e804fdb3b23",
+      "idField": "id",
+      "writtenField": "text_itn",
+      "spokenField": "text_tn",
+      "durationField": "duration",
+      "genres": "read-speech",
+      "speakerMetadata": "Official Korean test split; contributor identity is not available in the pinned derivative."
+    },
+    {
+      "id": "ko-ja-code-switch",
+      "file": "code-switch-ko-ja.parquet",
+      "download": "https://huggingface.co/datasets/thetaone-ai/Korean-Japanese-Code-Switching-Speech/resolve/a6cbbb132bb4910c877a2c6fcb044316958578df/data/test-00000-of-00001.parquet",
+      "upstream": "https://huggingface.co/datasets/thetaone-ai/Korean-Japanese-Code-Switching-Speech",
+      "license": "Apache-2.0 (Gio Paik, Hyunseo Shin, Soungmin Lee / thetaone-ai)",
+      "sha256": "7174dd3da1f65feaa91787de4b7d13f47ce9bb88ed40e47bb2f13aae2d1b3a46",
+      "idField": "script_id",
+      "writtenField": "text",
+      "spokenField": "text",
+      "durationField": "duration_sec",
+      "genres": "scripted-code-switch",
+      "speakerMetadata": "Official test-only corpus recorded by two bilingual Korean speakers. Individual speaker identity is not published; only script IDs can be kept disjoint."
+    }
+  ],
+  "cases": [
+    {
+      "id": "fleurs_ko_000004",
+      "sourceId": "fleurs-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "eba2e0160b7b2c6b3d2cd99242c7569ee26ad771f423b8099b40f86fb084bbb0",
+      "writtenSha256": "f4c5b242f0ffd50735dbed5eaa8292208e6eb5f37af5ce502406a5120654c758"
+    },
+    {
+      "id": "fleurs_ko_000205",
+      "sourceId": "fleurs-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "8f8358d97b54b8fbe8f12afc5f43e80df10ae50ad0120f83c5d5fc794e62bea8",
+      "writtenSha256": "dc9311fe188f905f0763f371423674a52b9a9fd9fc3a10a7ec1f8766d7624c08"
+    },
+    {
+      "id": "fleurs_ko_000273",
+      "sourceId": "fleurs-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "c28ea86fb16fe22326566ec8731d43746a94888e5a4a623e4f3246ff9cd92bfe",
+      "writtenSha256": "e6b7959294e81f76764166cc912ffb6965a2c17fad0e313226547af33a478795"
+    },
+    {
+      "id": "common_voice_ko_000004",
+      "sourceId": "common-voice-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "8a38c094a6d57fd461c6b085d3361906c18aa431a07522474ad5407427be9df2",
+      "writtenSha256": "80c918682c8b8d0c01023871db9e5766abad2b1549a763ed33a101022c65fe84"
+    },
+    {
+      "id": "common_voice_ko_000017",
+      "sourceId": "common-voice-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "19fe23b6cec9828e68b8e3c710df39a7af607adbe22ab429409e7693c98aad90",
+      "writtenSha256": "0f3b983c1e632555c2323aedf4f59c1705a6ceabdb390b5b75fa4d8f98576a3f"
+    },
+    {
+      "id": "common_voice_ko_000060",
+      "sourceId": "common-voice-ko",
+      "split": "external-holdout",
+      "genre": "read-speech",
+      "audioSha256": "79af5569fb57b4519f97a33cd8042d5a398746893a5d540d21b41f7980ae7d7d",
+      "writtenSha256": "fab49321818c5c891c465f3204761d5118c8c959a83a8ed41f749f108b5a1f03"
+    },
+    {
+      "id": "0020",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "7be0ad6237fc2da2dd1543d3c3bd40e16b444f717af2769405d93ef30d9f0d60",
+      "writtenSha256": "518ed04fc304c3ea4d9b572a4a432b061fb7bcd45b9bbfb282ef6fef2d8c116d",
+      "mainLanguage": "Korean",
+      "switchLevel": "sentence",
+      "topic": "entertainment"
+    },
+    {
+      "id": "0094",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "22cf0c9b20e752f101a2c13b06e17f62c710929c6360eab6897eb309787775e5",
+      "writtenSha256": "d71ee2363abee1b602f184b7291c5afaa01afd4e2f038a3140fb7c3f651dfaee",
+      "mainLanguage": "Korean",
+      "switchLevel": "word",
+      "topic": "school/work"
+    },
+    {
+      "id": "0148",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "b708691c973ebc01bb08818532009729a127423f90525a8906ee497a7ef7d506",
+      "writtenSha256": "8d6d9374270e9aaf578f197467171248bcb600669e0870540ae0ca2b7371f8c2",
+      "mainLanguage": "Korean",
+      "switchLevel": "phrase",
+      "topic": "daily_life"
+    },
+    {
+      "id": "0254",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "f35092b18ca4cca013d2f81942d92f9eebd093773d6e677733a2ed10ab02428d",
+      "writtenSha256": "7917b33c84bd5d3eedd40673e198b43b1399c5624eb54d333a41f5c004ab01f6",
+      "mainLanguage": "Korean",
+      "switchLevel": "phrase",
+      "topic": "subculture/gaming"
+    },
+    {
+      "id": "0302",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "648c1c988aea9833a42417144855f2364ebc48fc91c1afbba1e9d24ef929391d",
+      "writtenSha256": "047e8d18e9ca0dce18590ed27fdb654cc8f037f299eb727c5beac1557717d7c2",
+      "mainLanguage": "Korean",
+      "switchLevel": "word",
+      "topic": "social_media/tech"
+    },
+    {
+      "id": "0395",
+      "sourceId": "ko-ja-code-switch",
+      "split": "external-holdout",
+      "genre": "scripted-code-switch",
+      "audioSha256": "ed31f9295c200c65feb4df4338fe85df7c63588e39e9cb946a7cfc677371019e",
+      "writtenSha256": "74670be2d3797e69d40362149be7d433937d88c50575f191267659d9994a0fec",
+      "mainLanguage": "Korean",
+      "switchLevel": "sentence",
+      "topic": "travel/food"
+    }
+  ]
+}

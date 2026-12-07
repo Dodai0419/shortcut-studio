@@ -1,0 +1,118 @@
+{
+  "version": 1,
+  "description": "Two source-disjoint, scholar/publisher attributed Korean political speech recordings with externally edited Korean SRT. Separate diagnostic, not a modern-genre speech suite.",
+  "calibrationScriptSha256": [
+    "426d6bbda42dd69be2f51dc1dc546b85889a7af739461ee3265027973190ba1f",
+    "2f0e910187811cbba89fbbecf2552f641b8e626af0845dd6488bbee7699226a6",
+    "d2e578a6416dd648324396c9b32ad27673f7948dc1194b10f4cce75a222e91a1",
+    "c4cdaa059ffc5b89a4fc1d81a18f341f7c0fbe288cf29cd0ae15005d4a82fa30",
+    "981c3998034249bd7c0cd730f8bb2daa95a24076ae183e6ed1361c9cf8c81574",
+    "f62134bf2d47a939d9a2c5ec0ab4c5d67c8be2389e0501c567eab97ad86b680a",
+    "ab44a217e64872f418ae0125220cc06f038dcfb100c8df5ff771b8a8666bcb14",
+    "70591f4f9575357554efe8ec822161c9be5adc6d5e1ff34bcb5b2a26626194f4"
+  ],
+  "models": {
+    "small": {
+      "id": "Systran/faster-whisper-small",
+      "revision": "536b0662742c02347bc0e980a01041f333bce120",
+      "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"
+    },
+    "turbo": {
+      "id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+      "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+      "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+    }
+  },
+  "decodeOptions": {
+    "language": "ko",
+    "beam_size": 3,
+    "word_timestamps": true,
+    "vad_filter": true,
+    "vad_parameters": {
+      "min_silence_duration_ms": 380
+    },
+    "condition_on_previous_text": false
+  },
+  "sources": [
+    {
+      "id": "kim-ku",
+      "format": "paired-srt",
+      "file": "kim-ku.webm",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/a/a7/South%E2%80%93North_Meeting_%281948%29_%E2%80%93_Speech_of_Kim_Ku.webm",
+      "upstream": "https://commons.wikimedia.org/wiki/File:South%E2%80%93North_Meeting_(1948)_%E2%80%93_Speech_of_Kim_Ku.webm",
+      "license": "Public domain (Commons PD-North Korea and PD-1996); production 북한 국립영화촬영소",
+      "sha256": "6848dbae9ac40cf4b9e391f2d217684e6711da1f00d67cb2aafda75051cead71",
+      "genres": "Korean political speech",
+      "speakerMetadata": "One known public speaker per recording; two distinct speakers and two sources.",
+      "transcript": {
+        "file": "kim-ku-fixed.srt",
+        "download": "https://commons.wikimedia.org/w/index.php?oldid=1175489975&action=raw",
+        "upstream": "https://commons.wikimedia.org/w/index.php?oldid=1175489975",
+        "license": "CC BY-SA 4.0",
+        "contributors": [
+          "00101984hjw"
+        ],
+        "revision": "1175489975",
+        "sha256": "c5838dde4f2169bc72afb5a8e8f0c467976d156aa012c97ff3e60feeda364275",
+        "provenance": "Published Korean TimedText with a human edit history. Caption boundaries are display timing, not verified word onsets."
+      }
+    },
+    {
+      "id": "han-dong-hoon",
+      "format": "paired-srt",
+      "file": "han-dong-hoon.webm",
+      "download": "https://upload.wikimedia.org/wikipedia/commons/3/3e/Han_Dong-hoon_holds_emergency_press_conference_at_Nat%27l_Assembly_on_December_4%2C_2024_01.webm",
+      "upstream": "https://commons.wikimedia.org/?curid=156209876",
+      "license": "CC BY 3.0 (국민의힘TV; Commons LicenseReview on 2024-12-04)",
+      "sha256": "24c8f4fb83a57165eec52ae57b3be1d3822ccf1836decfae4019583678e91c19",
+      "genres": "Korean political speech",
+      "speakerMetadata": "One known public speaker per recording; two distinct speakers and two sources.",
+      "transcript": {
+        "file": "han-dong-hoon-fixed.srt",
+        "download": "https://commons.wikimedia.org/w/index.php?oldid=966967353&action=raw",
+        "upstream": "https://commons.wikimedia.org/w/index.php?oldid=966967353",
+        "license": "CC BY-SA 4.0",
+        "contributors": [
+          "Revi C.",
+          "Heli0987"
+        ],
+        "revision": "966967353",
+        "sha256": "42fb43697bb48e2cf71b512089eb72b3eb6b26fc25a45b9a89a375d770419ae9",
+        "provenance": "Published Korean TimedText with a human edit history. Caption boundaries are display timing, not verified word onsets."
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "kim-ku-opening",
+      "sourceId": "kim-ku",
+      "split": "external-holdout",
+      "genre": "archival-political",
+      "speaker": "김구",
+      "startSeconds": 3.65,
+      "endSeconds": 16.8,
+      "subtitleIds": [
+        1,
+        2,
+        3
+      ],
+      "audioSha256": "6848dbae9ac40cf4b9e391f2d217684e6711da1f00d67cb2aafda75051cead71",
+      "writtenSha256": "2dc6df44c1192a1e419adc19bd2ca91c5f3b9daa62bf9c8c0fba876f5a076a08"
+    },
+    {
+      "id": "han-press-conference",
+      "sourceId": "han-dong-hoon",
+      "split": "external-holdout",
+      "genre": "modern-political-press-conference",
+      "speaker": "한동훈",
+      "startSeconds": 37.5,
+      "endSeconds": 54.25,
+      "subtitleIds": [
+        4,
+        5
+      ],
+      "audioSha256": "24c8f4fb83a57165eec52ae57b3be1d3822ccf1836decfae4019583678e91c19",
+      "writtenSha256": "a690350608e400c427ec1df88802048c86c033157d1a7258df6faa8492bd53f9"
+    }
+  ]
+}

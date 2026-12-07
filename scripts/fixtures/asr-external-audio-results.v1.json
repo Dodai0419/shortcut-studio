@@ -1,0 +1,1460 @@
+{
+  "version": 1,
+  "manifestSha256": "ea4335fdfd711627c9a75f179f4498fd1ad6dc5d8fbad95887757f4c76f17b49",
+  "scope": "Pinned public raw audio model comparison and local deterministic text-review replay. No captions or media stored in this results file.",
+  "profiles": {
+    "small": {
+      "model": {
+        "id": "Systran/faster-whisper-small",
+        "revision": "536b0662742c02347bc0e980a01041f333bce120",
+        "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"
+      },
+      "profile": "small",
+      "cpu_threads": 2,
+      "device": "cpu",
+      "compute_type": "int8",
+      "decode_options": {
+        "language": "ko",
+        "beam_size": 3,
+        "word_timestamps": true,
+        "vad_filter": true,
+        "vad_parameters": {
+          "min_silence_duration_ms": 380
+        },
+        "condition_on_previous_text": false
+      },
+      "package_versions": {
+        "faster-whisper": "1.2.1",
+        "ctranslate2": "4.9.1",
+        "pyarrow": "21.0.0",
+        "jiwer": "4.0.0",
+        "numpy": "2.3.5"
+      },
+      "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "load_seconds": 2.863,
+      "summary": {
+        "utterances": 12,
+        "audio_seconds": 86.052,
+        "decode_seconds": 39.875,
+        "median_decode_seconds": 3.025,
+        "real_time_factor": 0.463388,
+        "blank": 0,
+        "timing_out_of_clip_segments": 0,
+        "alignment_error": null,
+        "scores": {
+          "written_cer_spaces": {
+            "hits": 379,
+            "substitutions": 73,
+            "deletions": 18,
+            "insertions": 22,
+            "reference_units": 470,
+            "errors": 113,
+            "rate": 0.240426
+          },
+          "written_cer_no_spaces": {
+            "hits": 291,
+            "substitutions": 70,
+            "deletions": 17,
+            "insertions": 7,
+            "reference_units": 378,
+            "errors": 94,
+            "rate": 0.248677
+          },
+          "spoken_lexical_cer": {
+            "hits": 284,
+            "substitutions": 70,
+            "deletions": 5,
+            "insertions": 7,
+            "reference_units": 359,
+            "errors": 82,
+            "rate": 0.228412
+          },
+          "written_wer": {
+            "hits": 68,
+            "substitutions": 32,
+            "deletions": 4,
+            "insertions": 18,
+            "reference_units": 104,
+            "errors": 54,
+            "rate": 0.519231
+          }
+        }
+      },
+      "by_source": {
+        "fleurs-ko": {
+          "utterances": 3,
+          "audio_seconds": 36.06,
+          "decode_seconds": 14.559,
+          "median_decode_seconds": 4.437,
+          "real_time_factor": 0.403731,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 181,
+              "substitutions": 14,
+              "deletions": 7,
+              "insertions": 3,
+              "reference_units": 202,
+              "errors": 24,
+              "rate": 0.118812
+            },
+            "written_cer_no_spaces": {
+              "hits": 141,
+              "substitutions": 14,
+              "deletions": 6,
+              "insertions": 0,
+              "reference_units": 161,
+              "errors": 20,
+              "rate": 0.124224
+            },
+            "spoken_lexical_cer": {
+              "hits": 138,
+              "substitutions": 14,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 154,
+              "errors": 16,
+              "rate": 0.103896
+            },
+            "written_wer": {
+              "hits": 34,
+              "substitutions": 9,
+              "deletions": 1,
+              "insertions": 3,
+              "reference_units": 44,
+              "errors": 13,
+              "rate": 0.295455
+            }
+          }
+        },
+        "common-voice-ko": {
+          "utterances": 3,
+          "audio_seconds": 14.292,
+          "decode_seconds": 10.083,
+          "median_decode_seconds": 3.311,
+          "real_time_factor": 0.705484,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 79,
+              "substitutions": 11,
+              "deletions": 4,
+              "insertions": 2,
+              "reference_units": 94,
+              "errors": 17,
+              "rate": 0.180851
+            },
+            "written_cer_no_spaces": {
+              "hits": 60,
+              "substitutions": 11,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 72,
+              "errors": 13,
+              "rate": 0.180556
+            },
+            "spoken_lexical_cer": {
+              "hits": 58,
+              "substitutions": 11,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 69,
+              "errors": 12,
+              "rate": 0.173913
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 11,
+              "deletions": 3,
+              "insertions": 1,
+              "reference_units": 25,
+              "errors": 15,
+              "rate": 0.6
+            }
+          }
+        },
+        "ko-ja-code-switch": {
+          "utterances": 6,
+          "audio_seconds": 35.7,
+          "decode_seconds": 15.234,
+          "median_decode_seconds": 2.481,
+          "real_time_factor": 0.426727,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 119,
+              "substitutions": 48,
+              "deletions": 7,
+              "insertions": 17,
+              "reference_units": 174,
+              "errors": 72,
+              "rate": 0.413793
+            },
+            "written_cer_no_spaces": {
+              "hits": 90,
+              "substitutions": 45,
+              "deletions": 10,
+              "insertions": 6,
+              "reference_units": 145,
+              "errors": 61,
+              "rate": 0.42069
+            },
+            "spoken_lexical_cer": {
+              "hits": 88,
+              "substitutions": 45,
+              "deletions": 3,
+              "insertions": 6,
+              "reference_units": 136,
+              "errors": 54,
+              "rate": 0.397059
+            },
+            "written_wer": {
+              "hits": 23,
+              "substitutions": 12,
+              "deletions": 0,
+              "insertions": 14,
+              "reference_units": 35,
+              "errors": 26,
+              "rate": 0.742857
+            }
+          }
+        }
+      },
+      "postprocess": {
+        "changed": 0,
+        "worse": 0,
+        "recovered": 0,
+        "timing_reference": null
+      },
+      "cases": [
+        {
+          "id": "fleurs_ko_000004",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 12.12,
+          "decode_seconds": 4.01982,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 65,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 67,
+              "errors": 4
+            },
+            "written_cer_no_spaces": {
+              "hits": 51,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 53,
+              "errors": 2
+            },
+            "spoken_lexical_cer": {
+              "hits": 50,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 52,
+              "errors": 2
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 15,
+              "errors": 6
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "fleurs_ko_000205",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 11.7,
+          "decode_seconds": 6.10215,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 62,
+              "substitutions": 7,
+              "deletions": 7,
+              "insertions": 0,
+              "reference_units": 76,
+              "errors": 14
+            },
+            "written_cer_no_spaces": {
+              "hits": 48,
+              "substitutions": 7,
+              "deletions": 6,
+              "insertions": 0,
+              "reference_units": 61,
+              "errors": 13
+            },
+            "spoken_lexical_cer": {
+              "hits": 51,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 54,
+              "errors": 3
+            },
+            "written_wer": {
+              "hits": 12,
+              "substitutions": 3,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 16,
+              "errors": 4
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "fleurs_ko_000273",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 12.24,
+          "decode_seconds": 4.43658,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 54,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 59,
+              "errors": 6
+            },
+            "written_cer_no_spaces": {
+              "hits": 42,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 47,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 37,
+              "substitutions": 9,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 48,
+              "errors": 11
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 13,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000004",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 5.22,
+          "decode_seconds": 3.73025,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 30,
+              "substitutions": 1,
+              "deletions": 4,
+              "insertions": 0,
+              "reference_units": 35,
+              "errors": 5
+            },
+            "written_cer_no_spaces": {
+              "hits": 24,
+              "substitutions": 1,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 26,
+              "errors": 2
+            },
+            "spoken_lexical_cer": {
+              "hits": 24,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 25,
+              "errors": 1
+            },
+            "written_wer": {
+              "hits": 2,
+              "substitutions": 5,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 10,
+              "errors": 8
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000017",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 3.06,
+          "decode_seconds": 3.31124,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 13,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 18,
+              "errors": 5
+            },
+            "written_cer_no_spaces": {
+              "hits": 10,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 15,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 9,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 14,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 1,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 4,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000060",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 6.012,
+          "decode_seconds": 3.04129,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 36,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 41,
+              "errors": 7
+            },
+            "written_cer_no_spaces": {
+              "hits": 26,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 31,
+              "errors": 6
+            },
+            "spoken_lexical_cer": {
+              "hits": 25,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 30,
+              "errors": 6
+            },
+            "written_wer": {
+              "hits": 8,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 11,
+              "errors": 4
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0020",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.78,
+          "decode_seconds": 3.0097,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 11,
+              "deletions": 2,
+              "insertions": 1,
+              "reference_units": 32,
+              "errors": 14
+            },
+            "written_cer_no_spaces": {
+              "hits": 14,
+              "substitutions": 9,
+              "deletions": 4,
+              "insertions": 0,
+              "reference_units": 27,
+              "errors": 13
+            },
+            "spoken_lexical_cer": {
+              "hits": 14,
+              "substitutions": 9,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 10
+            },
+            "written_wer": {
+              "hits": 3,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 3,
+              "reference_units": 6,
+              "errors": 6
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0094",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.06,
+          "decode_seconds": 2.37037,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 23,
+              "substitutions": 4,
+              "deletions": 1,
+              "insertions": 2,
+              "reference_units": 28,
+              "errors": 7
+            },
+            "written_cer_no_spaces": {
+              "hits": 17,
+              "substitutions": 4,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 22,
+              "errors": 6
+            },
+            "spoken_lexical_cer": {
+              "hits": 17,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 21,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 5,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 7,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0148",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.0,
+          "decode_seconds": 2.15051,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 7,
+              "deletions": 1,
+              "insertions": 3,
+              "reference_units": 27,
+              "errors": 11
+            },
+            "written_cer_no_spaces": {
+              "hits": 14,
+              "substitutions": 7,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 22,
+              "errors": 9
+            },
+            "spoken_lexical_cer": {
+              "hits": 14,
+              "substitutions": 7,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 21,
+              "errors": 8
+            },
+            "written_wer": {
+              "hits": 4,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 6,
+              "errors": 4
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0254",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 5.46,
+          "decode_seconds": 2.26923,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 20,
+              "substitutions": 8,
+              "deletions": 1,
+              "insertions": 2,
+              "reference_units": 29,
+              "errors": 11
+            },
+            "written_cer_no_spaces": {
+              "hits": 15,
+              "substitutions": 7,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 9
+            },
+            "spoken_lexical_cer": {
+              "hits": 15,
+              "substitutions": 7,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 23,
+              "errors": 8
+            },
+            "written_wer": {
+              "hits": 4,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 3,
+              "reference_units": 6,
+              "errors": 5
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0302",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 5.04,
+          "decode_seconds": 2.84358,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 24,
+              "substitutions": 4,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 30,
+              "errors": 6
+            },
+            "written_cer_no_spaces": {
+              "hits": 19,
+              "substitutions": 4,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 25,
+              "errors": 6
+            },
+            "spoken_lexical_cer": {
+              "hits": 19,
+              "substitutions": 4,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 4,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 6,
+              "errors": 2
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0395",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.36,
+          "decode_seconds": 2.59075,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 14,
+              "substitutions": 14,
+              "deletions": 0,
+              "insertions": 9,
+              "reference_units": 28,
+              "errors": 23
+            },
+            "written_cer_no_spaces": {
+              "hits": 11,
+              "substitutions": 14,
+              "deletions": 0,
+              "insertions": 4,
+              "reference_units": 25,
+              "errors": 18
+            },
+            "spoken_lexical_cer": {
+              "hits": 9,
+              "substitutions": 14,
+              "deletions": 0,
+              "insertions": 4,
+              "reference_units": 23,
+              "errors": 18
+            },
+            "written_wer": {
+              "hits": 3,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 5,
+              "reference_units": 4,
+              "errors": 6
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        }
+      ]
+    },
+    "turbo": {
+      "model": {
+        "id": "mobiuslabsgmbh/faster-whisper-large-v3-turbo",
+        "revision": "0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf",
+        "sha256": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da"
+      },
+      "profile": "turbo",
+      "cpu_threads": 2,
+      "device": "cpu",
+      "compute_type": "int8",
+      "decode_options": {
+        "language": "ko",
+        "beam_size": 3,
+        "word_timestamps": true,
+        "vad_filter": true,
+        "vad_parameters": {
+          "min_silence_duration_ms": 380
+        },
+        "condition_on_previous_text": false
+      },
+      "package_versions": {
+        "faster-whisper": "1.2.1",
+        "ctranslate2": "4.9.1",
+        "pyarrow": "21.0.0",
+        "jiwer": "4.0.0",
+        "numpy": "2.3.5"
+      },
+      "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "load_seconds": 8.534,
+      "summary": {
+        "utterances": 12,
+        "audio_seconds": 86.052,
+        "decode_seconds": 200.202,
+        "median_decode_seconds": 14.571,
+        "real_time_factor": 2.326525,
+        "blank": 0,
+        "timing_out_of_clip_segments": 0,
+        "alignment_error": null,
+        "scores": {
+          "written_cer_spaces": {
+            "hits": 395,
+            "substitutions": 60,
+            "deletions": 15,
+            "insertions": 11,
+            "reference_units": 470,
+            "errors": 86,
+            "rate": 0.182979
+          },
+          "written_cer_no_spaces": {
+            "hits": 305,
+            "substitutions": 58,
+            "deletions": 15,
+            "insertions": 3,
+            "reference_units": 378,
+            "errors": 76,
+            "rate": 0.201058
+          },
+          "spoken_lexical_cer": {
+            "hits": 299,
+            "substitutions": 55,
+            "deletions": 5,
+            "insertions": 4,
+            "reference_units": 359,
+            "errors": 64,
+            "rate": 0.178273
+          },
+          "written_wer": {
+            "hits": 76,
+            "substitutions": 26,
+            "deletions": 2,
+            "insertions": 10,
+            "reference_units": 104,
+            "errors": 38,
+            "rate": 0.365385
+          }
+        }
+      },
+      "by_source": {
+        "fleurs-ko": {
+          "utterances": 3,
+          "audio_seconds": 36.06,
+          "decode_seconds": 44.051,
+          "median_decode_seconds": 14.853,
+          "real_time_factor": 1.221592,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 186,
+              "substitutions": 9,
+              "deletions": 7,
+              "insertions": 1,
+              "reference_units": 202,
+              "errors": 17,
+              "rate": 0.084158
+            },
+            "written_cer_no_spaces": {
+              "hits": 146,
+              "substitutions": 9,
+              "deletions": 6,
+              "insertions": 0,
+              "reference_units": 161,
+              "errors": 15,
+              "rate": 0.093168
+            },
+            "spoken_lexical_cer": {
+              "hits": 145,
+              "substitutions": 7,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 154,
+              "errors": 9,
+              "rate": 0.058442
+            },
+            "written_wer": {
+              "hits": 37,
+              "substitutions": 6,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 44,
+              "errors": 8,
+              "rate": 0.181818
+            }
+          }
+        },
+        "common-voice-ko": {
+          "utterances": 3,
+          "audio_seconds": 14.292,
+          "decode_seconds": 34.781,
+          "median_decode_seconds": 11.511,
+          "real_time_factor": 2.433587,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 83,
+              "substitutions": 10,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 94,
+              "errors": 12,
+              "rate": 0.12766
+            },
+            "written_cer_no_spaces": {
+              "hits": 62,
+              "substitutions": 10,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 72,
+              "errors": 11,
+              "rate": 0.152778
+            },
+            "spoken_lexical_cer": {
+              "hits": 59,
+              "substitutions": 10,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 69,
+              "errors": 11,
+              "rate": 0.15942
+            },
+            "written_wer": {
+              "hits": 16,
+              "substitutions": 8,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 25,
+              "errors": 9,
+              "rate": 0.36
+            }
+          }
+        },
+        "ko-ja-code-switch": {
+          "utterances": 6,
+          "audio_seconds": 35.7,
+          "decode_seconds": 121.371,
+          "median_decode_seconds": 20.375,
+          "real_time_factor": 3.399738,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 126,
+              "substitutions": 41,
+              "deletions": 7,
+              "insertions": 9,
+              "reference_units": 174,
+              "errors": 57,
+              "rate": 0.327586
+            },
+            "written_cer_no_spaces": {
+              "hits": 97,
+              "substitutions": 39,
+              "deletions": 9,
+              "insertions": 2,
+              "reference_units": 145,
+              "errors": 50,
+              "rate": 0.344828
+            },
+            "spoken_lexical_cer": {
+              "hits": 95,
+              "substitutions": 38,
+              "deletions": 3,
+              "insertions": 3,
+              "reference_units": 136,
+              "errors": 44,
+              "rate": 0.323529
+            },
+            "written_wer": {
+              "hits": 23,
+              "substitutions": 12,
+              "deletions": 0,
+              "insertions": 9,
+              "reference_units": 35,
+              "errors": 21,
+              "rate": 0.6
+            }
+          }
+        }
+      },
+      "postprocess": {
+        "changed": 0,
+        "worse": 0,
+        "recovered": 0,
+        "timing_reference": null
+      },
+      "cases": [
+        {
+          "id": "fleurs_ko_000004",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 12.12,
+          "decode_seconds": 13.90981,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 67,
+              "substitutions": 0,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 67,
+              "errors": 1
+            },
+            "written_cer_no_spaces": {
+              "hits": 53,
+              "substitutions": 0,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 53,
+              "errors": 0
+            },
+            "spoken_lexical_cer": {
+              "hits": 52,
+              "substitutions": 0,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 52,
+              "errors": 0
+            },
+            "written_wer": {
+              "hits": 14,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 15,
+              "errors": 2
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "fleurs_ko_000205",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 11.7,
+          "decode_seconds": 15.2878,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 63,
+              "substitutions": 6,
+              "deletions": 7,
+              "insertions": 0,
+              "reference_units": 76,
+              "errors": 13
+            },
+            "written_cer_no_spaces": {
+              "hits": 49,
+              "substitutions": 6,
+              "deletions": 6,
+              "insertions": 0,
+              "reference_units": 61,
+              "errors": 12
+            },
+            "spoken_lexical_cer": {
+              "hits": 54,
+              "substitutions": 0,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 54,
+              "errors": 0
+            },
+            "written_wer": {
+              "hits": 12,
+              "substitutions": 3,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 16,
+              "errors": 4
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "fleurs_ko_000273",
+          "sourceId": "fleurs-ko",
+          "audio_seconds": 12.24,
+          "decode_seconds": 14.85299,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 56,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 59,
+              "errors": 3
+            },
+            "written_cer_no_spaces": {
+              "hits": 44,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 47,
+              "errors": 3
+            },
+            "spoken_lexical_cer": {
+              "hits": 39,
+              "substitutions": 7,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 48,
+              "errors": 9
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 13,
+              "errors": 2
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000004",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 5.22,
+          "decode_seconds": 13.95593,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 30,
+              "substitutions": 4,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 35,
+              "errors": 6
+            },
+            "written_cer_no_spaces": {
+              "hits": 22,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 26,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 21,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 25,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 5,
+              "substitutions": 4,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 10,
+              "errors": 5
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000017",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 3.06,
+          "decode_seconds": 9.31416,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 13,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 18,
+              "errors": 5
+            },
+            "written_cer_no_spaces": {
+              "hits": 10,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 15,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 9,
+              "substitutions": 5,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 14,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 1,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 4,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "common_voice_ko_000060",
+          "sourceId": "common-voice-ko",
+          "audio_seconds": 6.012,
+          "decode_seconds": 11.51074,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 40,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 41,
+              "errors": 1
+            },
+            "written_cer_no_spaces": {
+              "hits": 30,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 31,
+              "errors": 1
+            },
+            "spoken_lexical_cer": {
+              "hits": 29,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 30,
+              "errors": 1
+            },
+            "written_wer": {
+              "hits": 10,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 11,
+              "errors": 1
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0020",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.78,
+          "decode_seconds": 14.2892,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 11,
+              "deletions": 2,
+              "insertions": 1,
+              "reference_units": 32,
+              "errors": 14
+            },
+            "written_cer_no_spaces": {
+              "hits": 14,
+              "substitutions": 9,
+              "deletions": 4,
+              "insertions": 0,
+              "reference_units": 27,
+              "errors": 13
+            },
+            "spoken_lexical_cer": {
+              "hits": 14,
+              "substitutions": 9,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 10
+            },
+            "written_wer": {
+              "hits": 3,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 3,
+              "reference_units": 6,
+              "errors": 6
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0094",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.06,
+          "decode_seconds": 13.7574,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 24,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 28,
+              "errors": 5
+            },
+            "written_cer_no_spaces": {
+              "hits": 18,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 22,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 17,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 21,
+              "errors": 5
+            },
+            "written_wer": {
+              "hits": 6,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 7,
+              "errors": 1
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0148",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.0,
+          "decode_seconds": 22.92676,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 7,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 27,
+              "errors": 9
+            },
+            "written_cer_no_spaces": {
+              "hits": 14,
+              "substitutions": 7,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 22,
+              "errors": 8
+            },
+            "spoken_lexical_cer": {
+              "hits": 14,
+              "substitutions": 7,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 21,
+              "errors": 7
+            },
+            "written_wer": {
+              "hits": 4,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 6,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0254",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 5.46,
+          "decode_seconds": 22.9537,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 21,
+              "substitutions": 8,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 29,
+              "errors": 10
+            },
+            "written_cer_no_spaces": {
+              "hits": 16,
+              "substitutions": 8,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 8
+            },
+            "spoken_lexical_cer": {
+              "hits": 15,
+              "substitutions": 8,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 23,
+              "errors": 8
+            },
+            "written_wer": {
+              "hits": 5,
+              "substitutions": 1,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 6,
+              "errors": 3
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0302",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 5.04,
+          "decode_seconds": 29.62028,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 25,
+              "substitutions": 2,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 30,
+              "errors": 5
+            },
+            "written_cer_no_spaces": {
+              "hits": 20,
+              "substitutions": 2,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 25,
+              "errors": 5
+            },
+            "spoken_lexical_cer": {
+              "hits": 20,
+              "substitutions": 2,
+              "deletions": 2,
+              "insertions": 0,
+              "reference_units": 24,
+              "errors": 4
+            },
+            "written_wer": {
+              "hits": 4,
+              "substitutions": 2,
+              "deletions": 0,
+              "insertions": 0,
+              "reference_units": 6,
+              "errors": 2
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "0395",
+          "sourceId": "ko-ja-code-switch",
+          "audio_seconds": 6.36,
+          "decode_seconds": 17.82332,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 18,
+              "substitutions": 9,
+              "deletions": 1,
+              "insertions": 4,
+              "reference_units": 28,
+              "errors": 14
+            },
+            "written_cer_no_spaces": {
+              "hits": 15,
+              "substitutions": 9,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 25,
+              "errors": 11
+            },
+            "spoken_lexical_cer": {
+              "hits": 15,
+              "substitutions": 8,
+              "deletions": 0,
+              "insertions": 2,
+              "reference_units": 23,
+              "errors": 10
+            },
+            "written_wer": {
+              "hits": 1,
+              "substitutions": 3,
+              "deletions": 0,
+              "insertions": 3,
+              "reference_units": 4,
+              "errors": 6
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        }
+      ]
+    }
+  },
+  "pairedWrittenCerWithSpaces": {
+    "turboImproved": 9,
+    "turboWorse": 1,
+    "ties": 2
+  }
+}

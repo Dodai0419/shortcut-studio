@@ -1,0 +1,287 @@
+{
+  "version": 1,
+  "manifestSha256": "4efef12de9ea5d984ea4a70d15b3d588638a9d575cbc4f4ae909aeb894f47e4c",
+  "scope": "Two different licensed Korean political recordings with published, edited subtitle references. Small-only diagnostic; no captions or media stored in this results file.",
+  "profiles": {
+    "small": {
+      "model": {
+        "id": "Systran/faster-whisper-small",
+        "revision": "536b0662742c02347bc0e980a01041f333bce120",
+        "sha256": "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"
+      },
+      "profile": "small",
+      "cpu_threads": 2,
+      "device": "cpu",
+      "compute_type": "int8",
+      "decode_options": {
+        "language": "ko",
+        "beam_size": 3,
+        "word_timestamps": true,
+        "vad_filter": true,
+        "vad_parameters": {
+          "min_silence_duration_ms": 380
+        },
+        "condition_on_previous_text": false
+      },
+      "package_versions": {
+        "faster-whisper": "1.2.1",
+        "ctranslate2": "4.9.1",
+        "pyarrow": "21.0.0",
+        "jiwer": "4.0.0",
+        "numpy": "2.3.5"
+      },
+      "ffmpeg": "ffmpeg version 7.1.5-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+      "load_seconds": 2.55,
+      "summary": {
+        "utterances": 2,
+        "audio_seconds": 29.9,
+        "decode_seconds": 21.658,
+        "median_decode_seconds": 10.829,
+        "real_time_factor": 0.724355,
+        "blank": 0,
+        "timing_out_of_clip_segments": 0,
+        "alignment_error": null,
+        "scores": {
+          "written_cer_spaces": {
+            "hits": 73,
+            "substitutions": 39,
+            "deletions": 10,
+            "insertions": 2,
+            "reference_units": 122,
+            "errors": 51,
+            "rate": 0.418033
+          },
+          "written_cer_no_spaces": {
+            "hits": 50,
+            "substitutions": 38,
+            "deletions": 4,
+            "insertions": 0,
+            "reference_units": 92,
+            "errors": 42,
+            "rate": 0.456522
+          },
+          "spoken_lexical_cer": {
+            "hits": 49,
+            "substitutions": 38,
+            "deletions": 4,
+            "insertions": 0,
+            "reference_units": 91,
+            "errors": 42,
+            "rate": 0.461538
+          },
+          "written_wer": {
+            "hits": 12,
+            "substitutions": 15,
+            "deletions": 5,
+            "insertions": 1,
+            "reference_units": 32,
+            "errors": 21,
+            "rate": 0.65625
+          }
+        }
+      },
+      "by_source": {
+        "kim-ku": {
+          "utterances": 1,
+          "audio_seconds": 13.15,
+          "decode_seconds": 18.213,
+          "median_decode_seconds": 18.213,
+          "real_time_factor": 1.385027,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 34,
+              "deletions": 9,
+              "insertions": 1,
+              "reference_units": 62,
+              "errors": 44,
+              "rate": 0.709677
+            },
+            "written_cer_no_spaces": {
+              "hits": 10,
+              "substitutions": 33,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 36,
+              "rate": 0.782609
+            },
+            "spoken_lexical_cer": {
+              "hits": 10,
+              "substitutions": 33,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 36,
+              "rate": 0.782609
+            },
+            "written_wer": {
+              "hits": 1,
+              "substitutions": 11,
+              "deletions": 5,
+              "insertions": 0,
+              "reference_units": 17,
+              "errors": 16,
+              "rate": 0.941176
+            }
+          }
+        },
+        "han-dong-hoon": {
+          "utterances": 1,
+          "audio_seconds": 16.75,
+          "decode_seconds": 3.445,
+          "median_decode_seconds": 3.445,
+          "real_time_factor": 0.205678,
+          "blank": 0,
+          "timing_out_of_clip_segments": 0,
+          "alignment_error": null,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 54,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 60,
+              "errors": 7,
+              "rate": 0.116667
+            },
+            "written_cer_no_spaces": {
+              "hits": 40,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 6,
+              "rate": 0.130435
+            },
+            "spoken_lexical_cer": {
+              "hits": 39,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 45,
+              "errors": 6,
+              "rate": 0.133333
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 15,
+              "errors": 5,
+              "rate": 0.333333
+            }
+          }
+        }
+      },
+      "postprocess": {
+        "changed": 0,
+        "worse": 0,
+        "recovered": 0
+      },
+      "cases": [
+        {
+          "id": "kim-ku-opening",
+          "sourceId": "kim-ku",
+          "speaker": "김구",
+          "startSeconds": 3.65,
+          "endSeconds": 16.8,
+          "subtitleIds": [
+            1,
+            2,
+            3
+          ],
+          "audio_seconds": 13.15,
+          "decode_seconds": 18.2131,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 19,
+              "substitutions": 34,
+              "deletions": 9,
+              "insertions": 1,
+              "reference_units": 62,
+              "errors": 44
+            },
+            "written_cer_no_spaces": {
+              "hits": 10,
+              "substitutions": 33,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 36
+            },
+            "spoken_lexical_cer": {
+              "hits": 10,
+              "substitutions": 33,
+              "deletions": 3,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 36
+            },
+            "written_wer": {
+              "hits": 1,
+              "substitutions": 11,
+              "deletions": 5,
+              "insertions": 0,
+              "reference_units": 17,
+              "errors": 16
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        },
+        {
+          "id": "han-press-conference",
+          "sourceId": "han-dong-hoon",
+          "speaker": "한동훈",
+          "startSeconds": 37.5,
+          "endSeconds": 54.25,
+          "subtitleIds": [
+            4,
+            5
+          ],
+          "audio_seconds": 16.75,
+          "decode_seconds": 3.4451,
+          "scores": {
+            "written_cer_spaces": {
+              "hits": 54,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 1,
+              "reference_units": 60,
+              "errors": 7
+            },
+            "written_cer_no_spaces": {
+              "hits": 40,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 46,
+              "errors": 6
+            },
+            "spoken_lexical_cer": {
+              "hits": 39,
+              "substitutions": 5,
+              "deletions": 1,
+              "insertions": 0,
+              "reference_units": 45,
+              "errors": 6
+            },
+            "written_wer": {
+              "hits": 11,
+              "substitutions": 4,
+              "deletions": 0,
+              "insertions": 1,
+              "reference_units": 15,
+              "errors": 5
+            }
+          },
+          "timing_out_of_clip_segments": 0
+        }
+      ]
+    }
+  }
+}

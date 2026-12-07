@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      run_pinned_speech:
+        description: Run the real pinned browser speech recognizer on public audio
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +35,7 @@ jobs:
       - name: Compile Python sources
         run: |
           test -f local-server/server.py
-          python -m compileall -q local-server
+          python -m compileall -q local-server scripts
       - name: Install local server and evaluation test dependencies
         run: |
           python -m pip install -r local-server/requirements.txt -r scripts/requirements-asr-evaluation.txt
@@ -72,3 +77,6 @@ jobs:
         run: |
           python tests/e2e/check-browser.py
           python tests/e2e/check-full-transcript.py
+      - name: Run real public Korean speech and VAD checks
+        if: github.event_name == 'workflow_dispatch' && inputs.run_pinned_speech
+        run: python tests/e2e/check-asr-runtime.py --backend wasm
