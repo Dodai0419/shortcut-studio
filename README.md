@@ -54,3 +54,5 @@ GitHub Actions는 푸시와 풀 리퀘스트에 같은 검증을 실행합니다
 쇼츠 선별은 Chopify의 문장 단위 후보와 중복 처리, PySceneDetect의 주변 프레임 대비 변화량, Auto-Editor의 오디오·움직임 판정을 참고했습니다. 브라우저의 음량 처리는 자체 구현이며 독립 실행판은 FFmpeg의 사이드체인 압축을 사용합니다. [Chopify](https://github.com/mehbul/chopify) · [PySceneDetect](https://github.com/Breakthrough/PySceneDetect) · [Auto-Editor](https://github.com/WyattBlue/auto-editor) · [FFmpeg 필터](https://ffmpeg.org/ffmpeg-filters.html#sidechaincompress)
 
 한국어 문맥 교정은 표준 발음과 관용 표현 용례를 참고합니다. 예를 들어 `뿔뿔이`는 `[뿔뿌리]`로 발음하고 `뿔뿔이 흩어지다`와 같이 쓰입니다. [국립국어원 한국어기초사전](https://krdict.korean.go.kr/kor/dicSearch/SearchView?ParaWordNo=61949)
+
+음성 인식 초안에는 자모 거리와 공개 말뭉치에서 구한 앞뒤 어절 빈도로 교정 후보를 만듭니다. 로컬 브라우저의 LASSL 모델은 근거가 있는 일부 후보를 원문과 한 번 더 비교합니다. 원문, 원음, 제안을 확인할 수 있고, 가져온 SRT와 승인한 완료본에는 검토를 거친 문구가 적용됩니다. [데이터와 검증 방법](README-caption-context.md) · [Toss es-hangul](https://github.com/toss/es-hangul) · [네이버 UGTPHON](https://github.com/naver-ai/UGTPHON) · [LASSL 가중치](https://huggingface.co/lassl/roberta-ko-small)

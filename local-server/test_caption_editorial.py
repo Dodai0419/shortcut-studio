@@ -1,7 +1,8 @@
 import unittest
 
+from caption_context import context_suggestions
 from pipeline import (CaptionWord, PRESETS, _caption_anchor, _caption_rows, _caption_text, _clip_cues, _video_title,
-                      _wrap, approved_caption_cues)
+                      _review_cues, _wrap, approved_caption_cues)
 
 
 class CaptionEditorialTest(unittest.TestCase):
@@ -57,6 +58,37 @@ class CaptionEditorialTest(unittest.TestCase):
                                                ("lower", "bottom", 1440)):
                 self.assertEqual(_caption_anchor(preset, position, 16 / 9, True), expected)
                 self.assertEqual(_caption_anchor(preset, alias, 9 / 16, False), expected)
+
+
+class CaptionContextTest(unittest.TestCase):
+    def test_shared_context_adds_a_pending_candidate_to_new_asr_rows(self):
+        words = tuple(CaptionWord(index * .4, (index + 1) * .4, token, str(index))
+                      for index, token in enumerate("제 명대 사유".split()))
+        cues = _clip_cues([(0, 2, _caption_text(words), words)], 0, 2, 23)
+        draft = _review_cues(cues, use_context=True)[0]
+        self.assertEqual(draft["text"], "제 명대 사유")
+        self.assertEqual([(word["start"], word["end"]) for word in draft["words"]],
+                         [(word.start, word.end) for word in words])
+        candidate = next(item for item in draft["corrections"] if item["kind"] == "context")
+        self.assertEqual((candidate["suggested_text"], candidate["status"]), ("제명될 사유", "unreviewed"))
+        self.assertFalse(any(item["kind"] == "context" for item in _review_cues(cues)[0].get("corrections", [])))
+
+    def test_adjacent_cue_is_evidence_and_keeps_its_own_text_and_times(self):
+        cues = [{"start": 0.1, "end": 1.25, "text": "제 명대", "timing": "aligned"},
+                {"start": 1.37, "end": 2.5, "text": "사유를 검토합니다.", "timing": "aligned"}]
+        [(index, result)] = context_suggestions(cues)
+        self.assertEqual((index, result["suggested_text"], result["end"]), (0, "제명될", 2.5))
+        self.assertEqual((cues[1]["text"], cues[1]["start"]), ("사유를 검토합니다.", 1.37))
+        self.assertEqual(list(context_suggestions([cues[0], {**cues[1], "start": 1.95}])), [])
+        self.assertEqual(list(context_suggestions([cues[0], {**cues[1], "speaker": "다른 화자"}])), [])
+
+    def test_context_suggestions_respect_user_words_and_protected_content(self):
+        cue = {"start": 0.1, "end": 2, "text": "제 명대 사유", "timing": "aligned"}
+        self.assertEqual(list(context_suggestions([cue], ["명대"])), [])
+        for text in ("제 명대 사유가 아니다", "홍길동 의원의 제 명대 사유", "제 명대 사유 3가지",
+                     "‘제 명대 사유’", "대학교의 제 명대 사유", "제명될 사유"):
+            self.assertEqual(list(context_suggestions([{**cue, "text": text}])), [], text)
+        self.assertEqual(list(context_suggestions([{**cue, "timing": "manual"}])), [])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,8 @@
+es-hangul 2.4.0 · MIT · Viva Republica, Inc.
+https://github.com/toss/es-hangul/tree/b48ebe9a1d1b186f53cd5ec83c978a4758facf76
+https://github.com/toss/es-hangul/releases/tag/es-hangul%402.4.0
+Git tag: es-hangul@2.4.0
+Release package: https://registry.npmjs.org/es-hangul/-/es-hangul-2.4.0.tgz
+SHA-512 (base64): 9ouVct+rsUw7d5+JeyEV+Lf4PAytSK4cWnLGHM4FJDyG9BS5d3iSPnEmH/rVgmSyxyps5cWZ+NeDAlJyq8eKaw==
+The included index.mjs is the unmodified ESM distribution and LICENSE.txt is the upstream license.
+The subtitle candidate search uses disassembleCompleteCharacter for Korean vowel and consonant comparisons.

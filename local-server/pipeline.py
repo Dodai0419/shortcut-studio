@@ -786,7 +786,7 @@ def _orthography_rows(cue, result):
     return CaptionCue(cue.start, cue.end, tuple(rows), cue.flags)
 
 
-def _review_cues(cues, *, glossary=None):
+def _review_cues(cues, *, glossary=None, use_context=False):
     from caption_orthography import review_orthography
 
     drafts = []
@@ -809,6 +809,13 @@ def _review_cues(cues, *, glossary=None):
         drafts.append({"id": f"cue-{index:03d}", "start": corrected.start, "end": corrected.end,
                        "text": corrected.text, "words": words, "flags": flags, "timing": timing,
                        **({"raw_text": cue.text, "corrections": corrections} if corrections else {})})
+    if use_context:
+        from caption_context import context_suggestions
+
+        for index, suggestion in context_suggestions(drafts, glossary):
+            draft = drafts[index]
+            draft.setdefault("raw_text", draft["text"])
+            draft.setdefault("corrections", []).append(suggestion)
     return drafts
 
 
@@ -1265,7 +1272,8 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
 
     if prepare_only:
         drafts = [{"id": f"clip-{index:02d}", "start": start, "end": end, "duration": end - start,
-                   "title": title, "headline": printed, "reviewed": False, "cues": _review_cues(cues, glossary=glossary)}
+                   "title": title, "headline": printed, "reviewed": False,
+                   "cues": _review_cues(cues, glossary=glossary, use_context=transcript is None)}
                   for index, (start, end, title, printed, cues) in enumerate(planned, 1)]
         progress("done", 100)
         return {"clips": drafts, "warnings": warnings, "source": media, "selection": selection,

@@ -1,0 +1,261 @@
+{
+  "meta": {
+    "description": "Public Zeroth-Korean read speech only. See dist/caption-context-NOTICE.txt.",
+    "license": "CC-BY-4.0",
+    "source": "https://www.openslr.org/40/",
+    "referenceEditSource": "https://huggingface.co/datasets/TeamUNIVA/ko_asr_benchmarks",
+    "model_snapshot": "Systran/faster-whisper-small/536b0662742c02347bc0e980a01041f333bce120",
+    "decode_options": {
+      "language": "ko",
+      "beam_size": 3,
+      "word_timestamps": true,
+      "vad_filter": true,
+      "vad_parameters": {
+        "min_silence_duration_ms": 380
+      },
+      "condition_on_previous_text": false
+    },
+    "compute_type": "int8"
+  },
+  "rows": [
+    {
+      "id": "118_003_0487",
+      "speaker_id": 118,
+      "written_reference": "그는 또 특별배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량미 확보 지시와 관련이 있을 것이라고 추정했다",
+      "hypothesis": "그는 또 특별 배급 대상인 수도평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량 미역고 지시와 관련이 있을 것이라고 추정했다.",
+      "critical": [
+        "3",
+        "김정은"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "118_003_0311",
+      "speaker_id": 118,
+      "written_reference": "아니 그런데 사실 이 절차상으로 따지면 교육부 장관이 이미 1 2순위 중에 1명을 정해야 돼요",
+      "hypothesis": "아니 그런데 사실 이 절차상으로 따지면 교육보장관이 이미 1,2순위 중에 한 명을 정해야 돼요.",
+      "critical": [
+        "1",
+        "2"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "105_003_2232",
+      "speaker_id": 105,
+      "written_reference": "2 3$를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 푼 더 줘서 문제를 해결했다",
+      "hypothesis": "23달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 분 더 줘서 문제를 해결했다.",
+      "critical": [
+        "2",
+        "3"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "105_003_2853",
+      "speaker_id": 105,
+      "written_reference": "마이너스 금리 예치제도 효과를 보완하기 위한 목적이다",
+      "hypothesis": "마이너스 금리 예치 제도 효과를 보완하기 위한 목적이다.",
+      "critical": [],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "121_003_1184",
+      "speaker_id": 121,
+      "written_reference": "1세기 전에 발명된 콘돔은 20세기 말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠",
+      "hypothesis": "일세기 전에 발명된 콘돔은 20세기말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠.",
+      "critical": [
+        "1",
+        "20"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "121_003_1333",
+      "speaker_id": 121,
+      "written_reference": "국내에서 1년 동안 재활용되는 가전제품이 16만 톤에 이르는데 대부분 구리와 철 플라스틱 등 원자재로 분리돼 다시 쓰입니다",
+      "hypothesis": "국내에서 1년 동안 재활용되는 가전제품이 16만톤에 이르는데 대부분 구리와 철, 플라스틱 등 원자재로 분리돼 다시 쓰입니다.",
+      "critical": [
+        "1",
+        "16"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "147_003_0513",
+      "speaker_id": 147,
+      "written_reference": "이들 도시 및 다른 25개의 도시에는 각각 2000만 명 이상의 주민이 살게 될 것이다",
+      "hypothesis": "이들 도시 및 다른 25개의 도시에는 각 2천만 명 이상의 주민이 살게 될 것이다.",
+      "critical": [
+        "25",
+        "2000"
+      ],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "147_003_2940",
+      "speaker_id": 147,
+      "written_reference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다",
+      "hypothesis": "이러한 계획에 의해서 강물을 뺀다. 정숙은 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "critical": [],
+      "reviewed": true,
+      "split": "calibration",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "126_003_2632",
+      "speaker_id": 126,
+      "written_reference": "박씨의 인터뷰는 일본에서 니코니코 홈페이지를 통해 8월 4일 오후 10시에 방영된다",
+      "hypothesis": "박스의 인터뷰는 일본에서 니크니커 홈페이지를 통해 8월 4일 오후 10시에 반영된다.",
+      "critical": [
+        "8",
+        "4",
+        "10"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "126_003_2095",
+      "speaker_id": 126,
+      "written_reference": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다",
+      "hypothesis": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다.",
+      "critical": [],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "132_003_1101",
+      "speaker_id": 132,
+      "written_reference": "이세우 전체적으로 2분이 병원에 지금 입원하셨었는데요",
+      "hypothesis": "이제요. 전체적으로 두 분이 병원에 지금 입원하셨는데요.",
+      "critical": [
+        "2"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "132_003_1379",
+      "speaker_id": 132,
+      "written_reference": "과거 2009년 2013년 제도 변경때도 비슷한 패턴이 반복됐다",
+      "hypothesis": "과거 2009년 2013년 제도 변경 때도 비슷한 패턴이 반복됐다.",
+      "critical": [
+        "2009",
+        "2013"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "137_003_2535",
+      "speaker_id": 137,
+      "written_reference": "부림사건은 1981년 공안 당국이 사회과학 독서모임을 하던 학생 교사 회사원 등 22명을 영장 없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다",
+      "hypothesis": "부림 사건은 1981년 공안 당국이 사회가 독서 모임을 하던 학생교사 회사원 등 22명을 영장없이 체포해 불법 감금하고 기소한 부산 지역 최대 공안 사건이다.",
+      "critical": [
+        "1981",
+        "22"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "137_003_1618",
+      "speaker_id": 137,
+      "written_reference": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못 하게 만드는 이유가 된 겁니다",
+      "hypothesis": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못하게 만드는 이유가 된 겁니다.",
+      "critical": [],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "149_003_0775",
+      "speaker_id": 149,
+      "written_reference": "전범국가로서 제 2차 세계대전을 일으켜 패전한지 70년만이다",
+      "hypothesis": "전범 국가로서 제2차 세계대전을 일케어 회전한 지 70년 만이다.",
+      "critical": [
+        "2",
+        "70"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "149_003_2344",
+      "speaker_id": 149,
+      "written_reference": "재발 완화형과는 달리 재발기와 재발기 사이에도 병이 진행된다",
+      "hypothesis": "제발 원호화형과는 달리 제발 교화 제발기 사이에도 병이 진행된다",
+      "critical": [],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "104_003_0890",
+      "speaker_id": 104,
+      "written_reference": "박씨는 지난 5일에도 본보 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다",
+      "hypothesis": "박 씨는 지난 5일에도 본부 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다.",
+      "critical": [
+        "5"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "104_003_0253",
+      "speaker_id": 104,
+      "written_reference": "현재 백화점과 영화관 등은 오픈해 영업하고 있고 테마파크 및 아파트 등의 공사는 2018년 완공을 목표로 진행돼 왔다",
+      "hypothesis": "현재 백화점과 영어관 등은 오픈에 영업하고 있고 테마파크 및 아파트 등의 공사는 2018년 완공을 목표로 진행되어 왔다.",
+      "critical": [
+        "2018"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "112_003_1591",
+      "speaker_id": 112,
+      "written_reference": "검거 당시 정씨 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다",
+      "hypothesis": "검고 당시 정시 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다.",
+      "critical": [
+        "2015"
+      ],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    },
+    {
+      "id": "112_003_2940",
+      "speaker_id": 112,
+      "written_reference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다",
+      "hypothesis": "이러한 계획에 의해서 광물을 뺀다. 정수군 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "critical": [],
+      "reviewed": true,
+      "split": "holdout",
+      "category": "open_read_speech"
+    }
+  ]
+}

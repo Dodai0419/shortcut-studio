@@ -33,4 +33,8 @@ await Promise.all(runtime.map(({ name }) => cp(join(source, name), join(target, 
 await cp(join(source, "vendor"), join(target, "vendor"), { recursive: true });
 // New sample paths are additive. Open tabs can still use their prior MP4s.
 await cp(join(source, "assets", "samples"), join(site, "assets", "samples"), {recursive:true, force:false});
+// Keep model versions at stable asset URLs instead of duplicating weights in each release.
+if ((await readdir(join(source,"assets"))).includes("models")) {
+  await cp(join(source,"assets","models"),join(site,"assets","models"),{recursive:true,force:false});
+}
 await Promise.all(entryPoints.map((file, index) => writeFile(join(site, file), pages[index])));

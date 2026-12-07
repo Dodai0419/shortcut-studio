@@ -1,0 +1,19 @@
+LASSL roberta-ko-small
+
+Original checkpoint and tokenizer published by the LASSL project under
+Apache License 2.0. Source and license declaration:
+
+https://huggingface.co/lassl/roberta-ko-small/tree/cdf55ffe4dc1fed77e2b0ebf46de93fe370281ce
+https://github.com/lassl/lassl
+
+Shortcut Studio exported the checkpoint to ONNX and quantized model weights
+to 8-bit integers. The exported graph returns the masked token's log
+probability for each supplied position and target. The tokenizer was
+reserialized from the original checkpoint. See LICENSE for the Apache
+License 2.0 terms and scripts/export-caption-context-lassl.py in the
+Shortcut Studio source for the conversion steps.
+
+SHA-256
+model.onnx  7483f85580893679af3293f7353e6eb8684ce03cea15ec7492cc68950ffbabee
+tokenizer.json  a5fde6590c5637963411d4766701bdf9eeefbd0f5edcf336e26c3e8958fab6ad
+tokenizer_config.json  2115d5e251a342ba2bad0b25a5cfa2f1369bb1cb454c40ce6b8266b77dd50833

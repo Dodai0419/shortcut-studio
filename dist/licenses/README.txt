@@ -25,6 +25,13 @@ GeulLint — MIT License
 https://github.com/binibinibin123/geullint/tree/22f4d51a8bc9ec769eb23380cb832ed65928df81
 공식 GitHub Pages 배포의 WebAssembly 검사기와 라이선스를 포함합니다. 자막 문구는 브라우저에서 검사합니다.
 
+브라우저 발음 후보와 한국어 문맥 점수
+Toss es-hangul 2.4.0 — MIT License
+https://github.com/toss/es-hangul/tree/b48ebe9a1d1b186f53cd5ec83c978a4758facf76
+LASSL RoBERTa-ko-small — Apache License 2.0
+https://huggingface.co/lassl/roberta-ko-small/tree/cdf55ffe4dc1fed77e2b0ebf46de93fe370281ce
+배포용 ONNX 변환과 출처는 assets/models/caption-context-lassl-v1의 NOTICE에 있습니다.
+
 글꼴
 Pretendard Variable 1.3.9 — SIL Open Font License 1.1
 https://github.com/orioncactus/pretendard

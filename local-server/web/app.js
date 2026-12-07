@@ -806,23 +806,35 @@ function renderReviewCues(clip) {
       note.append(listen);
       row.append(note);
     }
+    const refreshContextSuggestions = [];
     for (const correction of cue.corrections || []) {
-      if (correction.kind !== "standard_spelling" || correction.status !== "unreviewed") continue;
+      const contextual = correction.kind === "context";
+      if ((!contextual && correction.kind !== "standard_spelling") || correction.status !== "unreviewed") continue;
       const note = element("div", "review-suggestion");
-      const candidate = element("p", "", `표기 후보 “${correction.suggested_text}”`);
-      const apply = element("button", "secondary-button", "표기 반영");
+      const candidate = element("p", "", `${contextual ? "문맥" : "표기"} 후보 “${correction.suggested_text}”`);
+      const apply = element("button", "secondary-button", contextual ? "문맥 후보 반영" : "표기 반영");
       apply.type = "button";
-      apply.setAttribute("aria-label", `${index + 1}번 자막 표기 반영`);
-      const syncCandidate = () => { apply.disabled = caption.value !== correction.original; };
+      apply.setAttribute("aria-label", `${index + 1}번 자막 ${contextual ? "문맥 후보" : "표기"} 반영`);
+      const canApply = () => caption.value === correction.original && (!contextual ||
+        (cue.start === correction.cue_start && cue.end === correction.cue_end));
+      const syncCandidate = () => { apply.disabled = !canApply(); };
       apply.addEventListener("click", () => {
-        if (caption.value !== correction.original) return;
+        if (!canApply()) return;
         caption.value = correction.suggested_text;
         caption.dispatchEvent(new Event("input"));
         caption.focus();
       });
       caption.addEventListener("input", syncCandidate);
+      if (contextual) refreshContextSuggestions.push(syncCandidate);
       syncCandidate();
       note.append(candidate, apply);
+      if (contextual) {
+        const evidence = element("p", "input-note", "앞뒤 문맥과 자모가 비슷한 표현을 비교했어요. 원음을 확인하세요.");
+        const listenContext = element("button", "secondary-button", "문맥 원음 듣기");
+        listenContext.type = "button";
+        listenContext.addEventListener("click", () => listenReviewRange(clip,clip.start + correction.start,clip.start + correction.end));
+        note.append(evidence,listenContext);
+      }
       row.append(note);
     }
     const controls = element("div", "review-cue-controls");
@@ -835,7 +847,11 @@ function renderReviewCues(clip) {
       input.step = 0.001;
       input.value = Number.isFinite(cue[field]) ? cue[field].toFixed(3) : "";
       input.setAttribute("aria-label", `${index + 1}번 자막 ${label}`);
-      input.addEventListener("input", () => { cue[field] = input.valueAsNumber; editReviewClip(clip); });
+      input.addEventListener("input", () => {
+        cue[field] = input.valueAsNumber;
+        refreshContextSuggestions.forEach(refresh => refresh());
+        editReviewClip(clip);
+      });
       container.append(input);
       controls.append(container);
     }

@@ -1,0 +1,51 @@
+Shortcut Studio Korean caption context data
+
+The generated evidence table in caption-context-trained.mjs is distributed
+under Creative Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+The preparation script estimates spelling, word-neighbor and ASR substitution
+counts. The table contains selected IPA entries from the open dictionary.
+The upstream datasets remain available under their respective licenses.
+
+* Korean IPA dictionary from Korean Wiktionary contributors, extracted by
+  laviande22 and distributed by open-dict-data/ipa-dict. The pinned Korean
+  extract is licensed CC BY-SA 4.0. The table retains only selected entries.
+  https://github.com/open-dict-data/ipa-dict/blob/89430482089cb919503f3268a70ed67c815f8a02/data/ko.txt
+  https://github.com/open-dict-data/ipa-dict#credits
+
+* ChatbotData by Youngsook Song (송영숙), licensed CC BY-SA 4.0. The table
+  includes aggregate word frequencies and neighboring token counts after
+  deduplication and a held-out split of the question and answer text.
+  https://huggingface.co/datasets/songys/ChatbotData/tree/a2b2f8e0544c2bdb948677c355cf092bb48e8c2e
+
+* UGTPHON Korean by Jeon, Park, Park, Kim, Kim and Lee, EMNLP 2026 Findings.
+  Licensed Apache 2.0. The training split was transformed into aggregate
+  occurrence and spelling counts. The original Korean corpus was derived
+  from KoMultiText by Choi et al. and MultiLexNorm++ by Buaphet et al.
+  https://github.com/naver-ai/UGTPHON/tree/ef0d5a09c2ea1874c7206020f875cbd9cfea2f54/ko
+  https://github.com/Dasol-Choi/KoMultiText
+  https://arxiv.org/abs/2601.16623
+  See APACHE-2.0.txt for the full Apache license.
+
+* Zeroth-Korean, the Zeroth Project by goodatlas, CC BY 4.0. Written
+  reference transcription from TeamUNIVA's ko_asr_benchmarks (CC BY 4.0),
+  revision 987cedce3de1a73ce286789483fa3fb7778e0164. Shortcut Studio generated
+  recognition text using Systran faster-whisper-small revision
+  536b0662742c02347bc0e980a01041f333bce120. The evidence table retains only
+  selected aligned substitutions and aggregate counts.
+  https://www.openslr.org/40/
+  https://huggingface.co/datasets/TeamUNIVA/ko_asr_benchmarks/tree/987cedce3de1a73ce286789483fa3fb7778e0164
+  https://creativecommons.org/licenses/by/4.0/
+
+* Korean statutory text, National Law Information Center (국가법령정보센터).
+  Samples are from the National Assembly Act (Articles 163 and 164) and
+  the Local Autonomy Act (Articles 90 and 98), with revision labels and
+  links represented in the artifact metadata and generator. Statutory
+  text falls under Article 7 of the Korean Copyright Act.
+  https://law.go.kr/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1024573529
+  https://www.law.go.kr/LSW/lsInfoP.do?lsiSeq=251467
+  https://www.law.go.kr/lsInfoP.do?lsiSeq=276357
+
+License terms on source data are specific to that data. The local application
+code is separate from this licensed evidence table.

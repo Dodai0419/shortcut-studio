@@ -9,6 +9,7 @@ import {placeSourceSpeech, planSourceSpeech} from "./source-speech-scan.mjs";
 import {BACKGROUND_MUSIC_TRACKS, createBackgroundMixer} from "./background-music.mjs";
 import {portraitPanel, portraitPresets as formats} from "./portrait-layout.mjs";
 import {proposeContextRepairs} from "./caption-context.mjs";
+import {proposePhoneticContextRepairs} from "./caption-context-candidates.mjs";
 
 const CANVAS_HEIGHT = 1920;
 const HEADLINE_TOP = 110;
@@ -86,7 +87,14 @@ export function contextualizeCaptionCues(cues, {glossary, duration, metrics, fre
   const after = sourceSpeech.length && adjacentSourceWords(timeline.at(-1),sourceSpeech,"after");
   if (before) timeline.unshift(before);
   if (after) timeline.push(after);
-  const proposals = new Map(proposeContextRepairs(timeline,{glossary}).map(proposal => [timeline[proposal.cueIndex]?.clipIndex,proposal]));
+  const proposals = new Map();
+  for (const edit of [...proposeContextRepairs(timeline,{glossary}), ...proposePhoneticContextRepairs(timeline,{glossary})]) {
+    const index = timeline[edit.cueIndex]?.clipIndex;
+    if (!Number.isInteger(index)) continue;
+    const previous = proposals.get(index);
+    // Keep proven phrase rules and prefer a confirmed correction over a suggestion.
+    if (!previous || (edit.evidence?.autoEligible && !previous.evidence?.autoEligible)) proposals.set(index,edit);
+  }
   if (!proposals.size) return cues;
   return cues.map((cue,index) => {
     const edit = proposals.get(index);
@@ -110,10 +118,42 @@ export function contextualizeCaptionCues(cues, {glossary, duration, metrics, fre
       reason:edit.reason,evidence:{...edit.evidence,contextCueIndices:internal, ...(external.length ? {sourceWindows:external} : {})},
       automatic,status:automatic ? "applied" : "pending",
       start:Math.min(cue.start,...internal.map(at => cues[at].start)),end:Math.max(cue.end,...internal.map(at => cues[at].end))};
+    if (automatic && cue.words?.length) proposal.priorTiming = {
+      text:cue.text,start:cue.start,end:cue.end,timing:cue.timing,words:structuredClone(cue.words),
+    };
     return {...cue,corrections:[...corrections,proposal],...(automatic ? {
       text,originalText:cue.originalText ?? cue.text,words:contextualCaptionWords(cue,text),
     } : {})};
   });
+}
+
+async function checkContextAlternatives(clips,onProgress) {
+  const pending = clips.flatMap(clip => clip.cues.flatMap((cue,index) => (cue.corrections || [])
+    .filter(proposal => proposal.kind === "context" && Number.isFinite(proposal.evidence?.distance))
+    .map(proposal => {
+      const indices = [...new Set([index,...(proposal.evidence.contextCueIndices || [])])].sort((a,b) => a - b);
+      const sentence = value => indices.map(at => at === index ? value : clip.cues[at]?.text || "").join(" ");
+      return {cue,proposal,before:sentence(proposal.expectedText),after:sentence(proposal.text)};
+    }))).slice(0,8);
+  if (!pending.length) return;
+  try {
+    onProgress("context",99);
+    const {scoreCaptionAlternatives} = await import("./caption-context-ranker.mjs");
+    const scores = await scoreCaptionAlternatives(pending.map(({before,after}) => ({before,after})));
+    for (const [index,{cue,proposal}] of pending.entries()) {
+      const score = scores?.[index];
+      if (!Number.isFinite(score?.before) || !Number.isFinite(score?.after)) continue;
+      const margin = score.after - score.before;
+      if (proposal.status === "pending" && proposal.evidence.source === "corpus-collocation" && margin < -.75) {
+        cue.corrections = cue.corrections.filter(item => item !== proposal);
+        continue;
+      }
+      if (margin > .25) {
+        proposal.evidence.languageModel = {id:"lassl-roberta-ko-small",margin:Number(margin.toFixed(3))};
+        proposal.reason += " 한국어 문맥 모델도 이 표현을 더 자연스럽게 평가했어요.";
+      }
+    }
+  } catch { /* The pronunciation and corpus scorer still works when the optional model is unavailable. */ }
 }
 
 export async function sourceFingerprint(source) {
@@ -885,8 +925,10 @@ export async function prepareLocalShorts(source, {
       const audioStatus = cues.length ? "captioned" : imported ? "srt-gap" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
       return {id:`clip-${number}`,start,end,title,headlineMode,headlineEvidence:picked?.evidence ?? null,
         selectionReason:selectionReasons[selectionDetails[index]?.reason] || "",
-        cues,originalCues:structuredClone(cues),waveform:waveforms[index] || [],audioStatus,reviewed:false};
+        cues,waveform:waveforms[index] || [],audioStatus,reviewed:false};
     });
+    await checkContextAlternatives(clips,onProgress);
+    for (const clip of clips) clip.originalCues = structuredClone(clip.cues);
     if (!hasRange && windows.some(([start,end]) => end - start < duration - .03)) warnings.push("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.");
     if (!hasRange && windows.some(([start], index) => index > 0 && start < windows[index - 1][1] - .03)) warnings.push("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.");
     if (imported && clips.some(clip => clip.audioStatus === "srt-gap")) warnings.push("가져온 SRT에 자막이 없는 쇼츠가 있어요. 원음을 확인하고 자막을 추가하거나 자막 없이 내보낼지 선택해 주세요.");

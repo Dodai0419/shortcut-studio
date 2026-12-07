@@ -465,13 +465,14 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     sync.step.focus();
   }
 
-  function editCue(cue, key, value, preserveContextTiming = false) {
+  function editCue(cue, key, value, preserveContextTiming = false, priorTiming) {
     const previous = cue[key];
     const clip = current();
     const baselineIndex = preserveContextTiming ? clip.originalCues?.findIndex(item =>
       item.id === cue.id && item.text === cue.text && item.start === cue.start && item.end === cue.end) ?? -1 : -1;
-    const words = baselineIndex >= 0 ? contextualCaptionWords(cue,value) : [];
-    const timing = cue.timing;
+    const restoration = priorTiming?.text === value && priorTiming.start === cue.start && priorTiming.end === cue.end;
+    const timing = restoration ? priorTiming.timing : cue.timing;
+    const words = baselineIndex >= 0 ? contextualCaptionWords(restoration ? priorTiming : cue,value) : [];
     updateManualCue(cue, key, value);
     if (previous !== cue[key]) {
       if (words.length) {
@@ -632,7 +633,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       if (restore) on(restore,"click",() => {
         if (proposal.status !== "applied" || cue.text !== proposal.text) return;
         proposal.status = "dismissed";
-        editCue(cue,"text",proposal.expectedText,true);
+        editCue(cue,"text",proposal.expectedText,true,proposal.priorTiming);
         text.value = cue.text;
         updateOriginal();
         refresh();
