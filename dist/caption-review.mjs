@@ -1,5 +1,5 @@
 import * as captionLayout from "./caption-layout.mjs";
-import {createPortraitPreview} from "./hosted-media.mjs";
+import {contextualCaptionWords, contextualizeCaptionCues, createPortraitPreview} from "./hosted-media.mjs";
 
 const {approveCaptionCues, captionMeasurer, splitKoreanCaptionLines, preferredCaptionBreak} = captionLayout;
 
@@ -185,6 +185,14 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   const videoUrl = URL.createObjectURL(file);
   const videoStart = Number.isFinite(draft.source?.videoStart) ? draft.source.videoStart : 0;
   const metrics = captionMeasurer(draft.settings?.width || 720, draft.settings?.captionStyle || {});
+  if (draft.settings?.autoCaptions && !draft.settings.sourceCaptionSignature && draft.captionProfile !== "imported") {
+    for (const clip of draft.clips) {
+      if (clip.captionProfile === "imported") continue;
+      clip.cues = contextualizeCaptionCues(clip.cues,{
+        glossary:draft.settings.glossary,duration:clipDuration(clip),metrics,originals:clip.originalCues || [],
+      });
+    }
+  }
   const paintPortrait = ui["toggle-playback"] && createPortraitPreview(ui.portrait,draft.settings);
   if (paintPortrait) {
     ui.video.hidden = true;
@@ -457,11 +465,22 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     sync.step.focus();
   }
 
-  function editCue(cue, key, value) {
+  function editCue(cue, key, value, preserveContextTiming = false) {
     const previous = cue[key];
+    const clip = current();
+    const baselineIndex = preserveContextTiming ? clip.originalCues?.findIndex(item =>
+      item.id === cue.id && item.text === cue.text && item.start === cue.start && item.end === cue.end) ?? -1 : -1;
+    const words = baselineIndex >= 0 ? contextualCaptionWords(cue,value) : [];
+    const timing = cue.timing;
     updateManualCue(cue, key, value);
     if (previous !== cue[key]) {
-      markChanged(current());
+      if (words.length) {
+        cue.words = words;
+        cue.timing = timing;
+        const original = clip.originalCues[baselineIndex];
+        clip.originalCues[baselineIndex] = {...original,text:cue.text,words:structuredClone(words)};
+      }
+      markChanged(clip);
       noteChange();
       if (rechecking?.cue !== cue) recheckMessages.delete(cue);
     }
@@ -518,7 +537,8 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     if (!suggestions.length) return null;
 
     const panel = makeElement("details", "review-corrections");
-    const summary = makeElement("summary", "", `맞춤법 제안 ${suggestions.length}개`);
+    const captionContext = suggestions.some(proposal => proposal.kind === "context");
+    const summary = makeElement("summary", "", `${captionContext ? "자막 교정" : "맞춤법 제안"} ${suggestions.length}개`);
     panel.append(summary);
     const refreshers = [];
     function refresh() {
@@ -541,13 +561,25 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       if (typeof proposal.reason === "string" && proposal.reason.trim()) {
         item.append(makeElement("p", "input-note review-correction-reason", proposal.reason));
       }
+      const sourceWindows = Array.isArray(proposal.evidence?.sourceWindows) ? proposal.evidence.sourceWindows : [];
+      const contextTimes = sourceWindows.filter(({start,end}) => Number.isFinite(start) && Number.isFinite(end))
+        .map(({start,end}) => `${timeCode(start)}–${timeCode(end)}`);
+      if (contextTimes.length) {
+        item.append(makeElement("p", "input-note review-correction-basis", `참고한 원본 구간 · ${contextTimes.join(", ")}`));
+      }
 
       const actions = makeElement("div", "review-correction-actions");
       const listen = makeElement("button", "text-button", "원음 듣기");
       const apply = makeElement("button", "secondary-button correction-apply", "제안 적용");
       const keep = makeElement("button", "secondary-button", "현재 문구 유지");
+      const restore = proposal.automatic && proposal.kind === "context"
+        ? makeElement("button", "secondary-button", "문맥 교정 전으로 되돌리기") : null;
       listen.type = apply.type = keep.type = "button";
-      actions.append(listen, apply, keep);
+      actions.append(listen);
+      if (restore) {
+        restore.type = "button";
+        actions.append(restore);
+      } else actions.append(apply,keep);
       const status = makeElement("p", "input-note review-correction-status");
       status.setAttribute("role", "status");
       item.append(actions, status);
@@ -558,9 +590,14 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
         const changed = cue.text !== proposal.expectedText;
         apply.disabled = !pending || changed;
         keep.disabled = !pending;
+        if (restore) {
+          restore.hidden = proposal.status !== "applied";
+          restore.disabled = cue.text !== proposal.text;
+        }
         let label = "";
         if (proposal.status === "applied") {
-          label = cue.text === proposal.text ? "제안을 적용했어요." : "제안을 적용한 뒤 문구가 수정됐어요.";
+          label = cue.text === proposal.text ? (proposal.automatic ? "초안에서 문맥을 반영했어요." : "제안을 적용했어요.")
+            : "제안을 적용한 뒤 문구가 수정됐어요.";
         } else if (proposal.status === "dismissed") {
           label = "기존 문구를 유지했어요.";
         } else if (pending && changed) {
@@ -577,7 +614,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       on(apply, "click", () => {
         if (proposal.status !== "pending" || cue.text !== proposal.expectedText) return;
         proposal.status = "applied";
-        editCue(cue, "text", proposal.text);
+        editCue(cue, "text", proposal.text, proposal.kind === "context");
         text.value = cue.text;
         updateOriginal();
         refresh();
@@ -591,6 +628,15 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
         approvalState();
         refresh();
         summary.focus();
+      });
+      if (restore) on(restore,"click",() => {
+        if (proposal.status !== "applied" || cue.text !== proposal.text) return;
+        proposal.status = "dismissed";
+        editCue(cue,"text",proposal.expectedText,true);
+        text.value = cue.text;
+        updateOriginal();
+        refresh();
+        text.focus();
       });
     }
     refresh();
@@ -729,6 +775,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     text.setAttribute("aria-label", `자막 ${rowIndex + 1} 문구`);
     const original = makeElement("p", "input-note review-original");
     const orthography = makeElement("p", "input-note review-original");
+    const context = makeElement("p", "input-note review-original");
     const surfaceEdits = (cue.orthography || []).map(edit => `${edit.original} → ${edit.replacement}`);
     orthography.hidden = surfaceEdits.length === 0;
     orthography.textContent = surfaceEdits.length ? `표기 교정 · ${surfaceEdits.join(", ")}` : "";
@@ -741,13 +788,16 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       original.hidden = !hasChange;
       const basis = draft.captionProfile === "imported" ? "가져온 원문" : "인식 원문";
       original.textContent = hasChange ? `${basis}  ${cue.originalText}` : "";
+      const applied = cue.corrections?.find(item => item.kind === "context" && item.status === "applied" && item.text === cue.text);
+      context.hidden = !applied;
+      context.textContent = applied ? `문맥 교정 · ${applied.reason}` : "";
     }
     updateOriginal();
     const error = makeElement("p", "review-cue-error");
     error.hidden = true;
     error.id = `review-cue-error-${rowIndex}`;
     text.setAttribute("aria-describedby", error.id);
-    row.append(meta, times, text, orthography, original, flag, recheckStatus, error);
+    row.append(meta, times, text, orthography, original, context, flag, recheckStatus, error);
     let corrections;
     function updateCorrections(open = false) {
       const shouldOpen = open || corrections?.panel.open;
@@ -758,7 +808,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
         corrections.panel.open = Boolean(shouldOpen);
       }
     }
-    updateCorrections();
+    updateCorrections(cue.corrections?.some(item => item.kind === "context" && item.automatic && item.status === "applied"));
     on(text, "input", () => {
       editCue(cue, "text", text.value);
       updateOriginal();

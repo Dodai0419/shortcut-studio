@@ -7,8 +7,8 @@
   <meta name="description" content="파일이나 vidIQ에서 받은 YouTube 원본으로 자막을 검토하고 세로형 쇼츠를 만드는 편집 스튜디오.">
   <title>쇼트컷 · 쇼츠 스튜디오</title>
   <link rel="icon" href="/assets/shortcut-icon.png" type="image/png">
-  <link rel="stylesheet" href="/styles.css?v=20261205-copy-export">
-  <script type="module" src="/app.js?v=20261205-copy-export"></script>
+  <link rel="stylesheet" href="/styles.css?v=20261207-automatic-exports">
+  <script type="module" src="/app.js?v=20261207-automatic-exports"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">본문으로 건너뛰기</a>
@@ -281,8 +281,9 @@
           <div class="result-history-header">
             <h3 id="result-history-title">저장된 작업 <span id="result-history-count"></span></h3>
             <div class="result-history-actions" role="group" aria-label="저장된 작업 기능">
-              <button class="secondary-button" type="button" id="result-reexport" aria-describedby="result-reexport-help" hidden>최신 배치로 다시 만들기</button>
+              <button class="secondary-button" type="button" id="result-reexport" aria-describedby="result-reexport-help" hidden>원본 연결하고 업데이트</button>
               <input type="file" id="result-reexport-input" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" aria-label="이 작업에 사용한 원본 영상" hidden>
+              <button class="secondary-button" type="button" id="result-review" hidden>저장된 자막 다시 검토</button>
               <button class="secondary-button" type="button" id="result-backup" aria-describedby="result-backup-help" disabled>현재 결과 백업</button>
               <a class="secondary-button" id="result-backup-download" download hidden>백업 파일 받기</a>
               <button class="secondary-button" type="button" id="result-restore" aria-describedby="result-backup-help">백업 열기</button>
@@ -294,7 +295,15 @@
             <select id="result-history-select" aria-describedby="result-storage-status"></select>
           </div>
           <p class="input-note" id="result-backup-help">결과는 이 브라우저에 저장돼요. 백업 파일로 MP4와 SRT를 다른 기기에서도 열 수 있어요.</p>
-          <p class="input-note" id="result-reexport-help" hidden>같은 원본 파일을 선택하면 구간과 자막을 다시 사용해 새 MP4로 저장해요.</p>
+          <p class="input-note" id="result-reexport-help" hidden>이 작업에 사용한 원본을 한 번 선택하세요. 연결한 원본은 이 브라우저에만 보관돼요.</p>
+          <div class="result-auto-settings" role="group" aria-label="자동 업데이트">
+            <div class="result-auto-controls">
+              <label class="result-auto-toggle"><input type="checkbox" id="result-auto-enabled" aria-describedby="result-auto-help" checked> 저장된 작업 자동 업데이트</label>
+              <button class="text-button" type="button" id="result-auto-check" aria-describedby="result-auto-status" disabled>지금 업데이트 확인</button>
+            </div>
+            <p class="input-note" id="result-auto-help">원본은 이 브라우저에 보관돼요. 최신 사이트를 열었을 때 새 편집 버전이 있으면 MP4를 만들어 별도로 저장해요.</p>
+            <p class="input-note result-auto-status" id="result-auto-status" role="status"></p>
+          </div>
           <p class="input-note" id="result-storage-status" role="status"></p>
         </section>
         <div class="result-notice" id="result-notice" hidden></div>

@@ -8,6 +8,7 @@ import {selectHighlights} from "./highlight-selection.mjs";
 import {placeSourceSpeech, planSourceSpeech} from "./source-speech-scan.mjs";
 import {BACKGROUND_MUSIC_TRACKS, createBackgroundMixer} from "./background-music.mjs";
 import {portraitPanel, portraitPresets as formats} from "./portrait-layout.mjs";
+import {proposeContextRepairs} from "./caption-context.mjs";
 
 const CANVAS_HEIGHT = 1920;
 const HEADLINE_TOP = 110;
@@ -25,6 +26,95 @@ const selectionReasons = {
   "active-moment":"장면 또는 소리 변화가 뚜렷한 구간",
   "bounded-fallback":"선택한 길이에 맞춰 나눈 구간",
 };
+
+const captionTokens = text => String(text || "").trim().split(/\s+/u).filter(Boolean);
+
+/** Keep existing time spans only when every old and new token can be paired. */
+export function contextualCaptionWords(cue, text) {
+  const previous = captionTokens(cue.text);
+  const replacement = captionTokens(text);
+  if (!Array.isArray(cue.words) || cue.words.length !== previous.length || previous.length !== replacement.length) return [];
+  if (!cue.words.every((word,index) => word.text === previous[index] && ["aligned","manual","model"].includes(word.timing) &&
+      Number.isFinite(word.start) && Number.isFinite(word.end) &&
+      word.start >= cue.start - .000001 && word.start < word.end && word.end <= cue.end + .000001)) return [];
+  return cue.words.map((word,index) => word.text === replacement[index] ? word
+    : {...word,text:replacement[index],sourceText:word.sourceText ?? word.text});
+}
+
+function matchedSourceUtterance(cue, segments) {
+  const text = ` ${captionTokens(cue.text).join(" ")} `;
+  const index = segments.findIndex(item => item.start <= cue.start + .000001 && item.end >= cue.end - .000001 &&
+    ` ${captionTokens(item.text).join(" ")} `.includes(text));
+  if (index < 0) return cue;
+  const speaker = segments[index].speakerId ?? segments[index].speaker;
+  return {...cue,sourceUtterance:`asr-${index}`, ...(speaker == null ? {} : {speakerId:speaker})};
+}
+
+function adjacentSourceWords(cue, sourceSpeech, direction) {
+  const tokens = captionTokens(cue.text);
+  if (!tokens.length) return null;
+  for (const context of sourceSpeech) {
+    if (context.start >= cue.end || context.end <= cue.start || !Array.isArray(context.words)) continue;
+    const speaker = context.speakerId ?? context.speaker ?? null;
+    if (speaker !== (cue.speakerId ?? cue.speaker ?? null)) continue;
+    const words = context.words;
+    const match = words.findIndex((word,index) => Math.abs(word.start - cue.start) <= .35 &&
+      Math.abs(words[index + tokens.length - 1]?.end - cue.end) <= .35 &&
+      tokens.every((token,offset) => words[index + offset]?.text === token));
+    if (match < 0) continue;
+    const after = match + tokens.length;
+    const nearby = direction === "before" ? words.slice(Math.max(0,match - 6),match) : words.slice(after,after + 6);
+    if (!nearby.length || !nearby.every(word => typeof word.text === "string" &&
+        Number.isFinite(word.start) && Number.isFinite(word.end) && word.start < word.end)) continue;
+    const start = nearby[0].start, end = nearby.at(-1).end;
+    const gap = direction === "before" ? cue.start - end : start - cue.end;
+    if (gap >= 0 && gap <= .35 && end - start <= 3) return {
+      id:`source-${direction}:${cue.id}`,start,end,text:nearby.map(word => word.text).join(" "),
+      sourceUtterance:cue.sourceUtterance,speakerId:speaker,
+    };
+  }
+  return null;
+}
+
+/** Run once across a clip's ASR speech; previously saved cues can get proposals only. */
+export function contextualizeCaptionCues(cues, {glossary, duration, metrics, fresh = false, originals = [],
+  sourceSpeech = [], sourceOffset = 0} = {}) {
+  if (!Array.isArray(cues) || !cues.length) return cues;
+  const baseline = new Map((Array.isArray(originals) ? originals : []).map(cue => [cue.id,cue]));
+  const timeline = cues.map((cue,index) => ({...cue,start:cue.start + sourceOffset,end:cue.end + sourceOffset,clipIndex:index}));
+  const before = sourceSpeech.length && adjacentSourceWords(timeline[0],sourceSpeech,"before");
+  const after = sourceSpeech.length && adjacentSourceWords(timeline.at(-1),sourceSpeech,"after");
+  if (before) timeline.unshift(before);
+  if (after) timeline.push(after);
+  const proposals = new Map(proposeContextRepairs(timeline,{glossary}).map(proposal => [timeline[proposal.cueIndex]?.clipIndex,proposal]));
+  if (!proposals.size) return cues;
+  return cues.map((cue,index) => {
+    const edit = proposals.get(index);
+    const original = baseline.get(cue.id);
+    if (!edit || edit.original !== cue.text || edit.cueId !== cue.id || cue.timing === "manual" ||
+        (!fresh && (!original || original.text !== cue.text || original.start !== cue.start || original.end !== cue.end))) return cue;
+    const corrections = Array.isArray(cue.corrections) ? cue.corrections : [];
+    let text = edit.replacement;
+    let fits = false;
+    try {
+      const [approved] = approveCaptionCues([{...cue,text}],duration,metrics);
+      text = approved.text;
+      fits = true;
+    } catch { /* Leave text that needs reflow as a review proposal. */ }
+    if (corrections.some(existing => existing.kind === "context" && existing.expectedText === cue.text && existing.text === text)) return cue;
+    const context = (edit.evidence?.contextCueIndices || []).map(at => timeline[at]).filter(Boolean);
+    const internal = context.flatMap(item => Number.isInteger(item.clipIndex) ? [item.clipIndex] : []);
+    const external = context.filter(item => item.clipIndex == null).map(({start,end}) => ({start,end}));
+    const automatic = Boolean(fresh && fits && edit.evidence?.autoEligible && context.length === 1 && internal[0] === index);
+    const proposal = {id:`${cue.id}-context-${edit.evidence?.rule || "phrase"}`,kind:"context",text,expectedText:cue.text,
+      reason:edit.reason,evidence:{...edit.evidence,contextCueIndices:internal, ...(external.length ? {sourceWindows:external} : {})},
+      automatic,status:automatic ? "applied" : "pending",
+      start:Math.min(cue.start,...internal.map(at => cues[at].start)),end:Math.max(cue.end,...internal.map(at => cues[at].end))};
+    return {...cue,corrections:[...corrections,proposal],...(automatic ? {
+      text,originalText:cue.originalText ?? cue.text,words:contextualCaptionWords(cue,text),
+    } : {})};
+  });
+}
 
 export async function sourceFingerprint(source) {
   if (!sourceFingerprints.has(source)) {
@@ -658,6 +748,7 @@ export async function prepareLocalShorts(source, {
     let windows;
     let selection = "uniform";
     let selectionDetails = [];
+    let fullSourceSpeech = [];
     const audioDecodable = audio && await audio.canDecode();
     if (hasRange) {
       const frameCount = Math.floor(total * OUTPUT_FPS + 1e-7);
@@ -678,6 +769,7 @@ export async function prepareLocalShorts(source, {
           speech = await scanSelectionSpeech(audio,origin,reads,selectionStrategy,language,onProgress,warning => {
             if (warning.message && !warnings.includes(warning.message)) warnings.push(warning.message);
           });
+          if (selectionStrategy === "full") fullSourceSpeech = speech;
         } catch (error) {
           if (error.name === "AbortError") throw error;
           warnings.push("구간 선택용 대사를 인식하지 못해 장면과 소리를 비교했어요.");
@@ -779,6 +871,7 @@ export async function prepareLocalShorts(source, {
         end:Math.round(cue.end * 1_000_000) / 1_000_000,text:cue.text,originalText:cue.text,
         timing:"manual",words:[],flags:cue.flags || [],
       })) : autoCaptions || captions.length ? captionPhrases(segments,end - start,metrics) : [];
+      if (autoCaptions && recognized[index]?.length) cues = cues.map(cue => matchedSourceUtterance(cue,segments));
       if (orthography) cues = cues.map(cue => orthography.reviewKoreanCue(cue,glossary,{
         lint,
         canApply(text) {
@@ -786,6 +879,9 @@ export async function prepareLocalShorts(source, {
           catch { return false; }
         },
       }));
+      if (autoCaptions && recognized[index]?.length) cues = contextualizeCaptionCues(cues,{
+        glossary:settings.glossary,duration:end - start,metrics,fresh:true,sourceSpeech:fullSourceSpeech,sourceOffset:start,
+      });
       const audioStatus = cues.length ? "captioned" : imported ? "srt-gap" : recognitionFailed ? "recognition-error" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
       return {id:`clip-${number}`,start,end,title,headlineMode,headlineEvidence:picked?.evidence ?? null,
         selectionReason:selectionReasons[selectionDetails[index]?.reason] || "",

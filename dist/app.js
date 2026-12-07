@@ -1,4 +1,7 @@
 import {captionAnchor, portraitPanel, portraitPresets} from "./portrait-layout.mjs";
+import {linkSavedSource, listAutoUpdates, resultAutoId, updateSavedResult} from "./auto-update.mjs";
+import {loadAutoUpdateSource} from "./auto-update-store.mjs";
+import {RENDER_VERSION} from "./render-version.mjs";
 
 const presets = [
   {
@@ -112,6 +115,8 @@ const view = Object.fromEntries([
   "result-history-picker", "result-history-select", "result-history-count", "result-storage-status",
   "result-backup", "result-backup-download", "result-restore", "result-restore-input",
   "result-reexport", "result-reexport-input", "result-reexport-help",
+  "result-review",
+  "result-auto-enabled", "result-auto-status", "result-auto-check",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
 ].map((id) => [id, byId(id)]));
@@ -133,8 +138,9 @@ const formatButtons = new Map();
 const swatchButtons = new Map();
 const resultUrls = new Set();
 const sessionResults = new Map();
-const historyDate = new Intl.DateTimeFormat("ko-KR", {dateStyle: "short", timeStyle: "short"});
+const historyDate = new Intl.DateTimeFormat("ko-KR", {dateStyle: "short", timeStyle: "medium"});
 const lastViewedResultKey = "shortcut.lastViewedResult";
+const autoUpdateKey = "shortcut.autoUpdate";
 let savedResults = [];
 let listedResultsKey = "";
 let displayedResult = null;
@@ -153,6 +159,11 @@ let sourcePreviewUrl = "";
 let sourcePreviewAspect = defaultSourceAspect;
 let musicPreviewUrl = "";
 let musicPreviewRequest = 0;
+let checkingUpdates = false;
+let updatingSavedJob = false;
+let connectedJobs = [];
+let autoUpdateMessage = "";
+const failedUpdates = new Set();
 
 function element(tag, className, content) {
   const node = document.createElement(tag);
@@ -766,13 +777,15 @@ function updateCount() {
   const loadingSrt = !importing && Boolean(state.sourceSrtTask);
   updateSourceSrt();
   for (const button of formatButtons.values()) button.disabled = state.busy || importing;
-  view.generate.disabled = state.busy || loadingSrt;
+  view.generate.disabled = state.busy || (!importing && updatingSavedJob) || loadingSrt;
   view["count-down"].disabled = count === 0;
   view["count-up"].disabled = count === maxCount;
   if (importing) {
     view["generate-label"].textContent = state.busy ? "원본 불러오는 중" : "원본 요청 복사";
   } else if (state.busy) {
     view["generate-label"].textContent = "쇼츠 생성 중";
+  } else if (updatingSavedJob) {
+    view["generate-label"].textContent = "저장된 작업 업데이트 중";
   } else if (loadingSrt) {
     view["generate-label"].textContent = "원본 SRT 확인 중";
   } else if (count === 0) {
@@ -785,7 +798,7 @@ function updateCount() {
     view["generate-label"].textContent = count === null ? "쇼츠 만들기" : `쇼츠 ${count}개 만들기`;
   }
   view["restore-review"].hidden = state.sourceMode !== "file" || !state.source;
-  view["restore-review"].disabled = state.busy || loadingSrt;
+  view["restore-review"].disabled = state.busy || updatingSavedJob || loadingSrt;
 }
 
 function nudgeCount(amount) {
@@ -805,6 +818,7 @@ function setBusy(busy) {
   updateHistoryAvailability();
   syncUnloadGuard();
   updateCount();
+  if (!busy) void checkAutomaticUpdates();
 }
 
 function confirmLeavingWork(event) {
@@ -813,7 +827,7 @@ function confirmLeavingWork(event) {
 }
 
 function syncUnloadGuard() {
-  const needed = state.busy || pendingSaves > 0 || sessionResults.size > 0;
+  const needed = state.busy || updatingSavedJob || pendingSaves > 0 || sessionResults.size > 0;
   if (needed === unloadGuardActive) return;
   unloadGuardActive = needed;
   if (needed) window.addEventListener("beforeunload", confirmLeavingWork);
@@ -1066,11 +1080,27 @@ function updateHistoryAvailability() {
   if (backup) backup.disabled = !displayedResult?.clips?.length || preparingBackup;
   const restore = view["result-restore"];
   if (restore) restore.disabled = state.busy || restoringResult;
+  const id = resultAutoId(displayedResult);
+  const connectedJob = connectedJobs.some(project => project.id === id);
   const reexport = view["result-reexport"];
   if (reexport) {
-    reexport.hidden = !displayedResult?.editRevision;
-    reexport.disabled = state.busy || restoringResult;
+    reexport.hidden = !displayedResult?.editRevision || (connectedJob && !failedUpdates.has(id));
+    reexport.disabled = state.busy || restoringResult || updatingSavedJob;
     view["result-reexport-help"].hidden = reexport.hidden;
+  }
+  if (view["result-review"]) {
+    view["result-review"].hidden = !connectedJob || displayedResult?.reviewed !== true || !displayedResult.editRevision;
+    view["result-review"].disabled = state.busy || restoringResult || updatingSavedJob;
+  }
+  if (view["result-auto-check"]) {
+    view["result-auto-check"].disabled = state.busy || updatingSavedJob || view["caption-review"].open;
+  }
+  const status = view["result-auto-status"];
+  if (status) {
+    const updatePending = connectedJobs.filter(project => project.version < RENDER_VERSION).length;
+    const connected = connectedJobs.length ? `원본 연결 ${connectedJobs.length}개${updatePending ? ` · 업데이트 대기 ${updatePending}개` : " · 최신 상태"}` : "원본이 연결된 작업이 없어요.";
+    const message = autoUpdateMessage || (view["result-auto-enabled"].checked ? connected : "자동 업데이트를 일시 중지했어요.");
+    if (status.textContent !== message) status.textContent = message;
   }
 }
 
@@ -1199,39 +1229,86 @@ function showResults(job) {
   renderResultHistory();
 }
 
-function showCompletedResult(job) {
+function showCompletedResult(job, source) {
   const clips = (job.clips || []).filter(clip => clip.filename);
   if (!clips.length) {
     showNoNewResults(job);
     return;
   }
-  const result = {...job, clips, name: job.name || "원본 영상", createdAt: Date.now(), id: crypto.randomUUID()};
-  void storeAndShowResult(result);
+  const id = crypto.randomUUID();
+  const result = {...job, clips, name: job.name || "원본 영상", createdAt: Date.now(), id};
+  if (result.editRevision) result.autoUpdate = {id,version:RENDER_VERSION};
+  void storeAndShowResult(result,false,view["result-auto-enabled"]?.checked ? source : null);
 }
 
 async function reexportResult(source) {
   const previous = displayedResult;
-  if (!source || !previous?.editRevision || state.busy || restoringResult) return;
+  if (!source || !previous?.editRevision || state.busy || restoringResult || updatingSavedJob) return;
   setBusy(true);
   setStorageStatus("같은 원본인지 확인하고 있어요.");
   try {
-    const renderer = await import("./browser-render.js");
-    const result = await renderer.renderBrowserDraft(source,previous.editRevision,{
-      requireReview:previous.reviewed === true,
-      includeRevision:true,
-      onProgress(stage,percent) {
-        if (stage === "rendering") setStorageStatus(`최신 배치로 MP4 만드는 중 · ${Math.round(percent)}%`);
-      },
+    const project = await linkSavedSource(previous,source);
+    failedUpdates.delete(project.id);
+    const update = await updateSavedResult(project.id,(stage,percent) => {
+      if (stage === "rendering") setStorageStatus(`최신 배치로 MP4 만드는 중 · ${Math.round(percent)}%`);
     });
-    showCompletedResult({...result,name:previous.name,count:previous.count});
+    if (update?.job) showResults(update.job);
+    connectedJobs = await listAutoUpdates();
+    autoUpdateMessage = "";
+    await refreshResultHistory();
+    setStorageStatus(update?.created ? "최신본을 별도 MP4로 저장했어요." :
+      update ? "원본을 이 브라우저에 연결했어요. 이 작업은 최신 상태예요." : "다른 탭에서 이 작업을 업데이트하고 있어요.");
   } catch (error) {
-    setStorageStatus(error.message || "MP4를 다시 만들지 못했어요.", true);
+    setStorageStatus(error.name === "QuotaExceededError" ? "브라우저 공간이 부족해 원본 또는 새 MP4를 보관하지 못했어요." :
+      error.message || "MP4를 다시 만들지 못했어요.", true);
   } finally {
     setBusy(false);
   }
 }
 
-function storeAndShowResult(result, imported = false) {
+async function checkAutomaticUpdates(force = false) {
+  const enabled = view["result-auto-enabled"];
+  if (!enabled || checkingUpdates || state.busy || view["caption-review"].open || document.visibilityState !== "visible") return;
+  if (force) {
+    failedUpdates.clear();
+    autoUpdateMessage = "";
+  }
+  checkingUpdates = true;
+  let project;
+  try {
+    connectedJobs = await listAutoUpdates();
+    if ((!enabled.checked && !force) || state.busy || view["caption-review"].open || document.visibilityState !== "visible") return;
+    project = connectedJobs.find(item => item.version < RENDER_VERSION && !failedUpdates.has(item.id));
+    if (!project) return;
+    updatingSavedJob = true;
+    autoUpdateMessage = "저장된 작업의 최신 MP4를 만드는 중이에요.";
+    updateHistoryAvailability();
+    updateCount();
+    syncUnloadGuard();
+    const originalResultId = displayedResultId;
+    const revision = resultRevision;
+    const updated = await updateSavedResult(project.id);
+    if (updated?.job && originalResultId === project.resultId && displayedResultId === originalResultId && revision === resultRevision) {
+      showResults(updated.job);
+    }
+    autoUpdateMessage = updated?.created ? "최신본을 작업 기록에 추가했어요." : "";
+    if (updated) {
+      connectedJobs = await listAutoUpdates();
+      await refreshResultHistory();
+    }
+  } catch (error) {
+    if (project) failedUpdates.add(project.id);
+    autoUpdateMessage = error.name === "QuotaExceededError" ? "저장 공간이 부족해 최신본을 보관하지 못했어요." :
+      "자동 업데이트를 완료하지 못했어요. ‘지금 업데이트 확인’으로 다시 시도할 수 있어요.";
+  } finally {
+    checkingUpdates = updatingSavedJob = false;
+    syncUnloadGuard();
+    updateCount();
+    updateHistoryAvailability();
+  }
+}
+
+function storeAndShowResult(result, imported = false, source = null) {
   sessionResults.set(result.id, result);
   showResults(result);
   setStorageStatus("완성된 결과를 이 브라우저에 저장하는 중이에요.");
@@ -1251,6 +1328,16 @@ function storeAndShowResult(result, imported = false) {
       if (displayedResultId === result.id) {
         setStorageStatus(alreadySaved ? "이미 저장된 작업을 열었어요." : imported
           ? "백업 작업을 이 브라우저에 복원했어요." : "완성된 결과를 이 브라우저에 저장했어요.");
+      }
+      if (source && result.editRevision && !summary.alreadySaved) {
+        try {
+          await linkSavedSource(result,source);
+          connectedJobs = await listAutoUpdates();
+          autoUpdateMessage = "";
+        } catch {
+          autoUpdateMessage = "MP4는 저장했어요. 원본을 보관하지 못해 자동 업데이트를 하려면 다시 연결해 주세요.";
+        }
+        updateHistoryAvailability();
       }
       void refreshResultHistory();
     } catch (error) {
@@ -1355,7 +1442,7 @@ async function openCaptionDraft(source, renderer, draft, options) {
       });
       pendingReview = null;
       progress("done", 100);
-      showCompletedResult({...result, name: source.name, count: options.count});
+      showCompletedResult({...result, name: source.name, count: options.count},source);
       requestAnimationFrame(() => view["result-list"].scrollIntoView({block: "nearest"}));
     } catch (error) {
       view["progress-box"].hidden = true;
@@ -1402,7 +1489,7 @@ function restoreDraftSettings(options, preset) {
 }
 
 async function restoreSavedDraft() {
-  if (state.busy || state.sourceSrtTask || !state.source || state.sourceMode !== "file") return;
+  if (state.busy || updatingSavedJob || state.sourceSrtTask || !state.source || state.sourceMode !== "file") return;
   const source = state.source;
   setError("");
   setBusy(true);
@@ -1427,9 +1514,32 @@ async function restoreSavedDraft() {
   }
 }
 
+async function reviewSavedResult() {
+  const job = displayedResult;
+  if (!job?.editRevision || !job.reviewed || state.busy || updatingSavedJob || restoringResult) return;
+  setBusy(true);
+  try {
+    const [source, renderer] = await Promise.all([
+      loadAutoUpdateSource(job.editRevision.source.fingerprint),import("./browser-render.js"),
+    ]);
+    if (!source) throw new Error("연결한 원본을 열지 못했어요. 같은 원본 파일을 다시 선택해 주세요.");
+    const draft = await renderer.restoreSourceVideoStart(source,structuredClone(job.editRevision));
+    const durations = draft.clips.map(clip => clip.end - clip.start);
+    const options = {...draft.settings,count:job.count ?? durations.length,
+      minDuration:Math.max(5,Math.floor(Math.min(...durations))),maxDuration:Math.min(90,Math.ceil(Math.max(...durations))),
+      profile:["precise","fast"].includes(draft.captionProfile) ? draft.captionProfile : "quality"};
+    await openCaptionDraft(source,renderer,draft,options);
+  } catch (error) {
+    failedUpdates.add(resultAutoId(job));
+    setStorageStatus(error.message || "저장된 자막을 열지 못했어요.",true);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function submitJob(event) {
   event.preventDefault();
-  if (state.busy || (state.sourceMode === "file" && state.sourceSrtTask)) return;
+  if (state.busy || (state.sourceMode === "file" && (state.sourceSrtTask || updatingSavedJob))) return;
   setError("");
   view["chat-request"].hidden = true;
   if (state.sourceMode === "youtube") {
@@ -1516,7 +1626,7 @@ async function submitJob(event) {
     }
     const result = await renderer.renderBrowserClips(source, {...options, ...captionInputs, includeRevision:true, onProgress:progress});
     progress("done", 100);
-    showCompletedResult({ ...result, name: source.name, count });
+    showCompletedResult({ ...result, name: source.name, count },source);
   } catch (error) {
     const message = /dynamically imported module|module script/i.test(error.message)
       ? "영상 처리 도구를 불러오지 못했어요. 페이지를 새로 열어 다시 시도해 주세요."
@@ -1563,11 +1673,31 @@ view["result-restore-input"]?.addEventListener("change", ({target}) => {
   void openResultBackup(file);
 });
 view["result-reexport"]?.addEventListener("click", () => view["result-reexport-input"].click());
+view["result-review"]?.addEventListener("click", reviewSavedResult);
 view["result-reexport-input"]?.addEventListener("change", ({target}) => {
   const file = target.files?.[0];
   target.value = "";
   void reexportResult(file);
 });
+const autoUpdateToggle = view["result-auto-enabled"];
+if (autoUpdateToggle) {
+  try { autoUpdateToggle.checked = localStorage.getItem(autoUpdateKey) !== "off"; } catch { /* Use the page default. */ }
+  autoUpdateToggle.addEventListener("change", () => {
+    try { localStorage.setItem(autoUpdateKey,autoUpdateToggle.checked ? "on" : "off"); } catch { /* Keep the current tab preference. */ }
+    autoUpdateMessage = "";
+    updateHistoryAvailability();
+    if (autoUpdateToggle.checked) void checkAutomaticUpdates(true);
+  });
+  window.addEventListener("storage", event => {
+    if (event.key !== autoUpdateKey) return;
+    autoUpdateToggle.checked = event.newValue !== "off";
+    autoUpdateMessage = "";
+    updateHistoryAvailability();
+    if (autoUpdateToggle.checked) void checkAutomaticUpdates();
+  });
+  view["result-auto-check"].addEventListener("click", () => { void checkAutomaticUpdates(true); });
+  view["caption-review"].addEventListener("close", () => { void checkAutomaticUpdates(); });
+}
 view.captions.addEventListener("change", updateCount);
 view["bgm-enabled"].addEventListener("change", () => {
   if (!view["bgm-enabled"].checked) stopMusicPreview();
@@ -1597,8 +1727,14 @@ syncNav();
 setSourceMode(state.sourceMode);
 window.addEventListener("pageshow", refreshVisibleHistory);
 window.addEventListener("focus", refreshVisibleHistory);
-document.addEventListener("visibilitychange", refreshVisibleHistory);
+document.addEventListener("visibilitychange", () => {
+  refreshVisibleHistory();
+  void checkAutomaticUpdates();
+});
 // Older open tabs can finish a render without notifying this version. Read only
 // lightweight summaries so those jobs appear without reloading either tab.
-window.setInterval(refreshVisibleHistory, 8000);
-void refreshResultHistory(true, true);
+window.setInterval(() => {
+  refreshVisibleHistory();
+  void checkAutomaticUpdates();
+}, 8000);
+void refreshResultHistory(true, true).then(() => checkAutomaticUpdates());
