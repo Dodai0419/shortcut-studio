@@ -1,8 +1,13 @@
+import json
+from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from caption_context import context_suggestions
-from pipeline import (CaptionWord, PRESETS, _caption_anchor, _caption_rows, _caption_text, _clip_cues, _video_title,
-                      _review_cues, _wrap, approved_caption_cues)
+from pipeline import (CaptionWord, PRESETS, _TITLE_MAX_CHARS, _TITLE_MIN_CHARS, _TITLE_POLICY_VERSION, _TITLE_QUALIFIER_GAP,
+                      _caption_anchor, _caption_rows, _caption_text, _clip_cues, _video_title,
+                      _review_cues, _speech_segments, _title_render_rows, approved_caption_cues, run_pipeline, select_headline)
+from transcript_store import speech_from_transcript
 
 
 class CaptionEditorialTest(unittest.TestCase):
@@ -31,19 +36,67 @@ class CaptionEditorialTest(unittest.TestCase):
         ]
         self.assertEqual(_video_title(segments, 0, 7, "강의", 1), "자막 검수는 10분이면 끝납니다!")
 
-    def test_clipped_speech_only_contributes_fully_contained_timed_words(self):
+    def test_clipped_speech_cannot_make_an_automatic_claim(self):
         words = (CaptionWord(0.3, 1.1, "안녕하세요", "0"), CaptionWord(1.2, 1.8, "자막은", "1"),
                  CaptionWord(1.8, 2.5, "검수합니다.", "2"), CaptionWord(2.7, 3.2, "꼭", "3"))
         segment = (0, 4, "안녕하세요 자막은 검수합니다. 꼭 다음 설명을 들으세요", words)
-        self.assertEqual(_video_title([segment], 1, 3, "강의", 1), "자막은 검수합니다")
+        self.assertEqual(select_headline([segment], 1, 3)["reasonCode"], "source-boundary-cut")
         self.assertEqual(_video_title([(0, 4, segment[2], ())], 1, 3, "강의", 1), "강의 하이라이트 01")
 
-    def test_long_title_is_still_an_excerpt_and_fits_two_rows(self):
-        original = "자막 검수를 빠르게 끝내기 위해 정말 중요한 설정을 여기서 전부 상세하게 설명드리겠습니다"
-        title = _video_title([(0, 5, original, ())], 0, 5, "강의", 1)
-        self.assertTrue(title.endswith("…"))
-        self.assertTrue(original.startswith(title[:-1]))
-        self.assertLessEqual(len(_wrap(title, 22)), 2)
+    def test_long_automatic_title_does_not_cut_negation_or_truncate_manual_text(self):
+        original = "이 기능이 모든 상황에서 안전하고 오류 없이 확실한 결과를 보장한다고 말할 수는 없습니다."
+        state = select_headline([(0, 5, original, ())], 0, 5)
+        self.assertEqual(state["text"], "")
+        self.assertIn(state["reasonCode"], {"too-long", "semantic-risk"})
+        lines, size = _title_render_rows(original)
+        self.assertEqual(" ".join(lines), original)
+        self.assertLessEqual(len(lines), 2)
+        self.assertLess(size, 82)
+
+    def test_shared_headline_grounding(self):
+        path = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "headline-grounding.json"
+        for case in json.loads(path.read_text(encoding="utf-8")):
+            with self.subTest(case=case["caseId"]):
+                state = select_headline(_speech_segments(case["cues"], 6), 0, 6)
+                expected = case["expect"]
+                self.assertNotIn(state["text"], expected["forbidAutomaticText"])
+                if "reasonCode" in expected:
+                    self.assertEqual(state["reasonCode"], expected["reasonCode"])
+                if state["text"]:
+                    for required in expected.get("mustPreserveWhenProposed", []):
+                        self.assertIn(required, state["text"])
+
+    def test_shared_title_policy_bounds_match_local(self):
+        path = Path(__file__).resolve().parent.parent / "shared" / "headline-policy-v2.json"
+        policy = json.loads(path.read_text(encoding="utf-8"))
+        bounds = policy["bounds"]
+        self.assertEqual((_TITLE_POLICY_VERSION, _TITLE_MIN_CHARS, _TITLE_MAX_CHARS, _TITLE_QUALIFIER_GAP),
+                         (policy["version"], bounds["minChars"], bounds["maxChars"], bounds["qualifierGapSeconds"]))
+
+    def test_shared_source_clock_keeps_unaffected_word_times_and_unknown_word(self):
+        path = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "transcript-contract.json"
+        fixture = json.loads(path.read_text(encoding="utf-8"))
+        transcript = {"schemaVersion": 2, "timebase": "source-seconds", "segments": [fixture["segment"]]}
+        segments = _speech_segments(speech_from_transcript(transcript), fixture["source"]["duration"])
+        clip = fixture["clip"]
+        [draft] = _review_cues(_clip_cues(segments, clip["start"], clip["end"], 23))
+        words = draft["words"]
+        self.assertEqual(draft["segmentIds"], [fixture["segment"]["id"]])
+        self.assertAlmostEqual(words[0]["start"], fixture["relative"]["firstWordStart"])
+        self.assertIsNone(words[1]["start"])
+        self.assertEqual(words[1]["alignmentState"], "invalidated")
+        self.assertAlmostEqual(words[2]["end"], fixture["relative"]["lastWordEnd"])
+
+    def test_recognition_windows_remain_separate_from_selected_clips(self):
+        media = {"duration": 6, "has_audio": True, "frame_count": 180, "fps": 30}
+        speech = _speech_segments([{"start": .4, "end": 2.4, "text": "자막은 이렇게 고칩니다."}], 6)
+        report = {"id": "sample", "status": "succeeded", "sourceId": "source", "sourceRevision": "source-revision",
+                  "transcriptRevision": 3, "windows": [{"status": "succeeded", "provenance": {"model": "sample"}}]}
+        with patch("pipeline.probe_media", return_value=media), patch(
+                "pipeline._analyze_windows", return_value=(speech, [(0, 6)], "speech", report)):
+            result = run_pipeline("unused.mp4", ".", count=1, preset="lecture", duration=6, prepare_only=True)
+        self.assertEqual(result["clips"][0]["usesTranscriptRevision"], 3)
+        self.assertEqual(result["transcript"]["completedWindows"], 1)
 
     def test_automatic_caption_anchor_follows_panel_media_bottom(self):
         lecture = PRESETS["lecture"]

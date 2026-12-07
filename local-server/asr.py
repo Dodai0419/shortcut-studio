@@ -7,7 +7,11 @@ import os
 import re
 import subprocess
 import unicodedata
+from hashlib import sha256
 from functools import lru_cache
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+from time import monotonic
 
 SAMPLE_RATE = 16_000
 WINDOW_SECONDS = 300
@@ -29,6 +33,9 @@ MODEL_REVISIONS = {
 LOW_WORD_CONFIDENCE = 0.55
 MAX_TERM_CHECKS = 3
 TERM_CHECK_MARGIN = 1.35
+DECODER_SETTINGS = {"beam_size":3, "word_timestamps":True, "condition_on_previous_text":False}
+VAD_SETTINGS = {"min_silence_duration_ms":380, "min_speech_duration_ms":0, "speech_pad_ms":400}
+PREPROCESSING_VERSION = "ffmpeg-pcm16k-mono-preserve-origin-v1"
 _NUMBER_OR_UNIT = re.compile(
     r"\d|(?<![가-힣])(?:[영공일이삼사오육칠팔구십백천만억조한두세네열]+\s+|"
     r"[영공일이삼사오육칠팔구십백천만억조]{2,})(?:퍼센트|프로|달러|원|년|개월|월|일|분|초|킬로|미터|명|개|층|번)"
@@ -45,26 +52,125 @@ class AsrUnavailable(RuntimeError):
     pass
 
 
+class _AsrCancelled(Exception):
+    pass
+
+
 @lru_cache(maxsize=1)
-def _load_model(model, threads):
+def _load_model(model, threads, device="cpu", compute_type="int8", device_index=0, revision=None, identity=None):
     from faster_whisper import WhisperModel
 
-    revision = MODEL_REVISIONS.get(model)
-    return WhisperModel(model, device="cpu", compute_type="int8", cpu_threads=threads,
+    revision = revision or MODEL_REVISIONS.get(model)
+    return WhisperModel(model, device=device, device_index=device_index, compute_type=compute_type, cpu_threads=threads,
                         revision=revision, use_auth_token=False if revision else None)
 
 
 def _configured_model(default, variable):
     model = os.environ.get(variable) or default
-    threads = max(1, int(os.environ.get("SHORTS_WHISPER_THREADS", "4")))
+    try:
+        threads = max(1, int(os.environ.get("SHORTS_WHISPER_THREADS", "4")))
+    except ValueError as error:
+        raise AsrUnavailable("음성 인식 CPU 스레드 설정을 확인해 주세요.") from error
     return model, threads
 
 
 def load_model(profile=DEFAULT_PROFILE, *, language=None):
+    """Legacy loader for callers requesting an in-process model, without decoding."""
+    settings, model, threads, identity = _recognition_settings(profile, language, None, None)
+    runtimes, _ = _available_runtimes(settings)
+    for index, runtime in enumerate(runtimes):
+        try:
+            return _load_model(model, threads, *runtime, settings["modelRevision"], identity)
+        except (ImportError, OSError, RuntimeError, ValueError):
+            if index == len(runtimes) - 1:
+                raise
+
+
+def _model_config(profile, language):
+    if not isinstance(profile, str) or profile not in ASR_PROFILES:
+        raise AsrUnavailable("표준 또는 고정밀 음성 인식 모드를 선택해 주세요.")
     default, variable = ASR_PROFILES[profile]
     if profile == "quality" and language == "ko" and os.environ.get(KOREAN_QUALITY_MODEL_ENV):
         variable = KOREAN_QUALITY_MODEL_ENV
-    return _load_model(*_configured_model(default, variable))
+    model, threads = _configured_model(default, variable)
+    revision = os.environ.get(f"{variable}_REVISION") or MODEL_REVISIONS.get(model)
+    if revision and not re.fullmatch(r"[a-fA-F0-9]{40}", revision):
+        raise AsrUnavailable("음성 모델 리비전은 40자리 커밋 해시로 지정해 주세요.")
+    return model, threads, revision
+
+
+def _local_model_identity(model):
+    path = Path(model)
+    model_binary = path / "model.bin"
+    if not model_binary.is_file():
+        return None
+    identity = sha256(str(path.resolve()).encode())
+    for name in ("model.bin", "config.json", "tokenizer.json", "vocabulary.json", "preprocessor_config.json"):
+        try:
+            stat = (path / name).stat()
+        except FileNotFoundError:
+            continue
+        identity.update(f"\n{name}:{stat.st_dev}:{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}:{stat.st_ctime_ns}".encode())
+    return identity.hexdigest()
+
+
+def _package_version(name):
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return None
+
+
+def _recognition_settings(profile, language, glossary, audio_index):
+    language = None if language in {None, "auto", ""} else language
+    model, threads, revision = _model_config(profile, language)
+    identity = _local_model_identity(model)
+    device = os.environ.get("SHORTS_WHISPER_DEVICE", "cpu").lower()
+    if device not in {"cpu", "cuda", "auto"}:
+        raise AsrUnavailable("음성 인식 장치는 cpu, cuda 또는 auto를 사용해 주세요.")
+    compute = os.environ.get("SHORTS_WHISPER_COMPUTE_TYPE") or ("int8" if device == "cpu" else "float16")
+    if (device == "cpu" and compute != "int8") or (device != "cpu" and compute not in {"float16", "int8_float16"}):
+        raise AsrUnavailable("음성 인식 장치와 연산 형식 설정을 확인해 주세요.")
+    try:
+        device_index = int(os.environ.get("SHORTS_WHISPER_DEVICE_INDEX", "0"))
+    except ValueError as error:
+        raise AsrUnavailable("CUDA 장치 번호를 확인해 주세요.") from error
+    if device_index < 0 or (audio_index is not None and (type(audio_index) is not int or audio_index < 0)):
+        raise AsrUnavailable("CUDA 장치 또는 원본 오디오 트랙 번호를 확인해 주세요.")
+    local_path = identity or Path(model).is_absolute() or model.startswith(".")
+    settings = {"requestedProfile":profile, "profile":profile, "model":Path(model).name if local_path else model,
+                "modelRevision":None if identity else revision, "localModelFingerprint":identity,
+                "cacheable":bool(identity or revision), "language":language, "audioTrack":audio_index,
+                "requestedDevice":device, "requestedComputeType":compute, "requestedDeviceIndex":device_index,
+                "runtime":"faster-whisper", "runtimeVersion":_package_version("faster-whisper"),
+                "ctranslate2Version":_package_version("ctranslate2"), "threads":threads,
+                "decoder":dict(DECODER_SETTINGS), "vad":dict(VAD_SETTINGS),
+                "glossary":list(_glossary_terms(glossary)), "preprocessingVersion":PREPROCESSING_VERSION,
+                "windowSeconds":WINDOW_SECONDS, "overlapSeconds":OVERLAP_SECONDS}
+    return settings, model, threads, identity
+
+
+def recognition_cache_settings(*, profile=DEFAULT_PROFILE, language=None, glossary=None, audio_index=None):
+    """Return stable, path-free inputs to the transcription cache before model loading."""
+    return _recognition_settings(profile, language, glossary, audio_index)[0]
+
+
+def _available_runtimes(settings):
+    cpu = ("cpu", "int8", 0)
+    if settings["requestedDevice"] == "cpu":
+        return [cpu], None
+    try:
+        import ctranslate2
+
+        index = settings["requestedDeviceIndex"]
+        if index >= ctranslate2.get_cuda_device_count():
+            return [cpu], "cuda-unavailable"
+        compute = settings["requestedComputeType"]
+        if compute in ctranslate2.get_supported_compute_types("cuda", index):
+            return [("cuda", compute, index), cpu], None
+        return [cpu], "cuda-compute-unsupported"
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return [cpu], "cuda-probe-failed"
 
 
 def duration_seconds(source):
@@ -75,12 +181,13 @@ def duration_seconds(source):
     return float(value)
 
 
-def audio_samples(source, start, length):
+def audio_samples(source, start, length, *, audio_index=None):
     import numpy as np
 
+    stream = "0:a:0" if audio_index is None else f"0:{audio_index}"
     command = [
         "ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-ss", str(start), "-i", str(source),
-        "-map", "0:a:0", "-vn", "-t", str(length),
+        "-map", stream, "-vn", "-t", str(length),
         # Raw PCM has no timestamps. Keep leading silence when audio starts after the seek point.
         "-af", f"aresample={SAMPLE_RATE}:async=1:first_pts=0",
         "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
@@ -166,54 +273,186 @@ def _segment_record(segment, start, end, text, words, terms, profile):
             "compression_ratio": compression_ratio, "review_flags": sorted(flags)}
 
 
-def recognize(source, language, *, profile=DEFAULT_PROFILE, glossary=None):
-    glossary = _glossary_terms(glossary)
+def _asr_error(code):
+    messages = {
+        "dependency-unavailable":"음성 인식 구성 요소를 불러오지 못했어요.",
+        "model-load-failed":"선택한 음성 인식 모델을 불러오지 못했어요.",
+        "audio-read-failed":"원본의 이 오디오 구간을 읽지 못했어요.",
+        "recognition-failed":"이 구간의 음성 인식을 완료하지 못했어요.",
+        "cancelled":"이 구간의 음성 인식을 취소했어요.",
+    }
+    return {"code":code, "message":messages[code], "retryable":code != "dependency-unavailable"}
+
+
+def _check_cancel(cancel):
+    if cancel and cancel():
+        raise _AsrCancelled
+
+
+def _decode_window(model, audio, read_start, start, end, language, settings, cancel):
+    glossary = settings["glossary"]
     terms = tuple(_term_key(term) for term in glossary)
-    duration = duration_seconds(source)
-    if not math.isfinite(duration) or duration <= 0:
-        return
-    model = load_model(profile, language=language)
-    for boundary in range(0, math.ceil(duration), WINDOW_SECONDS):
-        start = max(0.0, boundary - OVERLAP_SECONDS)
-        end = min(duration, boundary + WINDOW_SECONDS + OVERLAP_SECONDS)
-        audio = audio_samples(source, start, end - start)
+    segments, info = model.transcribe(audio, language=language, vad_filter=True,
+                                      vad_parameters=settings["vad"], hotwords=", ".join(glossary) or None,
+                                      **settings["decoder"])
+    _check_cancel(cancel)
+    records = []
+    for segment in segments:
+        _check_cancel(cancel)
+        words = [_word_record(word, read_start, terms) for word in (segment.words or [])
+                 if word.word and start <= read_start + (word.start + word.end) / 2 < end]
+        if words:
+            text = "".join(word["word"] for word in words).strip()
+            records.append(_segment_record(segment, words[0]["start"], words[-1]["end"], text, words, terms,
+                                           settings["requestedProfile"]))
+        elif not segment.words and segment.text.strip() and start <= read_start + (segment.start + segment.end) / 2 < end:
+            records.append(_segment_record(segment, read_start + segment.start, read_start + segment.end,
+                                           segment.text.strip(), [], terms, settings["requestedProfile"]))
+    _check_cancel(cancel)
+    detected = getattr(info, "language", None)
+    probability = getattr(info, "language_probability", None)
+    return records, detected, probability
+
+
+def _window_result(source, window, read_start, read_end, language, settings, model_name, threads, identity,
+                   runtimes, fallback_reason, cancel):
+    """Handle a single window, retrying CUDA errors locally using the same model."""
+    started = monotonic()
+    provenance = {key:settings[key] for key in ("requestedProfile", "model", "modelRevision", "localModelFingerprint",
+                  "runtime", "runtimeVersion", "ctranslate2Version", "decoder", "vad", "preprocessingVersion",
+                  "requestedDevice", "requestedComputeType", "requestedDeviceIndex", "audioTrack")}
+    provenance.update(actualProfile=None, device=None, deviceIndex=None, computeType=None,
+                      language=language, detectedLanguage=None, detectedLanguageProbability=None, sourceReadStart=read_start,
+                      sourceReadEnd=read_end, attempts=[], fallbackReason=fallback_reason)
+    window.update(rawAsr=[], provenance=provenance, error=None, status="failed")
+    try:
+        _check_cancel(cancel)
+        try:
+            track = {"audio_index":settings["audioTrack"]} if settings["audioTrack"] is not None else {}
+            audio = audio_samples(source, read_start, read_end - read_start, **track)
+        except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            window["error"] = _asr_error("audio-read-failed")
+            return window, language
         if not len(audio):
+            window["error"] = _asr_error("audio-read-failed")
+            return window, language
+        for device, compute, index in list(runtimes):
+            _check_cancel(cancel)
+            attempt_start = monotonic()
+            attempt = {"device":device, "computeType":compute, "deviceIndex":index}
+            provenance["attempts"].append(attempt)
+            loading = True
+            try:
+                model = _load_model(model_name, threads, device, compute, index, settings["modelRevision"], identity)
+                loading = False
+                _check_cancel(cancel)
+                records, detected, probability = _decode_window(model, audio, read_start, window["sourceStart"],
+                                                                  window["sourceEnd"], language, settings, cancel)
+            except _AsrCancelled:
+                attempt["status"] = "cancelled"
+                raise
+            except (ImportError, OSError, RuntimeError, ValueError) as error:
+                code = "dependency-unavailable" if isinstance(error, ImportError) else (
+                    "model-load-failed" if loading else "recognition-failed")
+                attempt.update(status="failed", error=code)
+                window["error"] = _asr_error(code)
+                if device == "cpu" or code == "dependency-unavailable":
+                    break
+                fallback_reason = "cuda-load-failed" if loading else "cuda-recognition-failed"
+                provenance["fallbackReason"] = fallback_reason
+                runtimes.pop(0)
+                _load_model.cache_clear()
+                # Release the failed GPU model before attempting another backend.
+                if not loading:
+                    del model
+            else:
+                engine = getattr(model, "model", None)
+                provenance.update(actualProfile=settings["requestedProfile"], device=getattr(engine, "device", device),
+                                  computeType=getattr(engine, "compute_type", compute), deviceIndex=index,
+                                  detectedLanguage=detected, detectedLanguageProbability=probability)
+                attempt["status"] = "succeeded"
+                window.update(rawAsr=records, status="succeeded" if records else "no-speech", error=None)
+                if language is None and isinstance(probability, (int, float)) and probability >= .65:
+                    language = detected
+                break
+            finally:
+                attempt["elapsedMs"] = round((monotonic() - attempt_start) * 1000)
+    except _AsrCancelled:
+        window.update(status="cancelled", error=_asr_error("cancelled"))
+    finally:
+        provenance["elapsedMs"] = round((monotonic() - started) * 1000)
+        provenance["attemptCount"] = len(provenance["attempts"])
+    return window, language
+
+
+def transcribe_report(source, *, language=None, profile=DEFAULT_PROFILE, glossary=None, audio_index=None,
+                      source_start=0, source_end=None, cancel=None, window_ids=None, skip_window_ids=None,
+                      on_window=None, language_hint=None):
+    """Return terminal per-window outcomes, preserving successful windows after later errors."""
+    settings, model, threads, identity = _recognition_settings(profile, language, glossary, audio_index)
+    try:
+        duration = duration_seconds(source) if source_end is None else source_end
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        raise AsrUnavailable("원본 오디오의 길이를 읽지 못했어요.") from error
+    if (any(type(value) not in {int, float} or not math.isfinite(value) for value in (source_start, duration))
+            or not 0 <= source_start < duration):
+        raise AsrUnavailable("음성 인식의 원본 시작·끝을 확인해 주세요.")
+    grid = []
+    for index in range(math.ceil((duration - source_start) / WINDOW_SECONDS)):
+        start = source_start + index * WINDOW_SECONDS
+        end = min(duration, start + WINDOW_SECONDS)
+        grid.append({"id":f"window-{index + 1:04d}", "sourceStart":start, "sourceEnd":end})
+    grid_ids = {window["id"] for window in grid}
+    for ids in (window_ids, skip_window_ids):
+        if ids is None:
             continue
-        segments, info = model.transcribe(
-            audio,
-            language=language,
-            beam_size=3,
-            word_timestamps=True,
-            vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 380},
-            condition_on_previous_text=False,
-            hotwords=", ".join(glossary) if glossary else None,
-        )
-        for segment in segments:
-            words = [
-                _word_record(word, start, terms)
-                for word in (segment.words or [])
-                if word.word and boundary <= start + (word.start + word.end) / 2 < boundary + WINDOW_SECONDS
-            ]
-            if words:
-                text = "".join(word["word"] for word in words).strip()
-                yield _segment_record(segment, words[0]["start"], words[-1]["end"], text, words, terms, profile)
-            elif not segment.words and segment.text.strip() and boundary <= start + (segment.start + segment.end) / 2 < boundary + WINDOW_SECONDS:
-                yield _segment_record(segment, start + segment.start, start + segment.end,
-                                      segment.text.strip(), [], terms, profile)
-            if language is None and info.language_probability >= 0.65:
-                language = info.language
+        if not isinstance(ids, (tuple, list, set)) or not all(isinstance(item, str) for item in ids):
+            raise AsrUnavailable("다시 인식할 구간을 확인해 주세요.")
+        if set(ids) - grid_ids:
+            raise AsrUnavailable("원본에 없는 음성 인식 구간이에요.")
+    selected = (grid_ids if window_ids is None else set(window_ids)) - set(skip_window_ids or ())
+    grid = [window for window in grid if window["id"] in selected]
+
+    runtimes, fallback_reason = _available_runtimes(settings)
+    language = settings["language"] or language_hint
+    windows = []
+    unavailable = None
+    cancelled = False
+    for window in grid:
+        if cancelled or (cancel and cancel()):
+            cancelled = True
+            window.update(status="cancelled", rawAsr=[], provenance=None, error=_asr_error("cancelled"))
+        elif unavailable:
+            window.update(status="failed", rawAsr=[], provenance=None, error=unavailable)
+        else:
+            read_start = max(source_start, window["sourceStart"] - OVERLAP_SECONDS)
+            read_end = min(duration, window["sourceEnd"] + OVERLAP_SECONDS)
+            window, language = _window_result(source, window, read_start, read_end, language, settings, model,
+                                               threads, identity, runtimes, fallback_reason, cancel)
+            fallback_reason = window["provenance"]["fallbackReason"]
+            cancelled = window["status"] == "cancelled"
+            if (window["error"] or {}).get("code") in {"dependency-unavailable", "model-load-failed"}:
+                unavailable = window["error"]
+        windows.append(window)
+        if on_window:
+            on_window(window)
+    statuses = {window["status"] for window in windows}
+    completed = bool(statuses & {"succeeded", "no-speech"})
+    status = "cancelled" if cancelled else ("partial" if completed else "failed") if "failed" in statuses else "succeeded"
+    return {"status":status, "windows":windows, "segments":[record for window in windows for record in window["rawAsr"]],
+            "request":settings}
+
+
+def recognize(source, language, *, profile=DEFAULT_PROFILE, glossary=None):
+    yield from transcribe(source, language=language, profile=profile, glossary=glossary)
 
 
 def transcribe(source, *, language=None, profile=DEFAULT_PROFILE, glossary=None):
-    if not isinstance(profile, str) or profile not in ASR_PROFILES:
-        raise AsrUnavailable("표준 또는 고정밀 음성 인식 모드를 선택해 주세요.")
-    try:
-        return list(recognize(source, language if language not in {"auto", ""} else None,
-                              profile=profile, glossary=glossary))
-    except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        message = "고정밀 음성 인식을 실행할 수 없습니다." if profile == "quality" else "음성 인식을 실행할 수 없습니다."
-        raise AsrUnavailable(message) from error
+    """Compatibility entry point for callers that consume only decoded segments."""
+    report = transcribe_report(source, language=language, profile=profile, glossary=glossary)
+    if report["status"] == "failed":
+        raise AsrUnavailable(report["windows"][0]["error"]["message"])
+    return report["segments"]
 
 
 def _matches_term(word, term):

@@ -31,6 +31,7 @@ class CaptionWord(NamedTuple):
     confidence: float | None = None
     join_left: bool = False
     review_flags: tuple[str, ...] = ()
+    segment_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,7 @@ def probe_media(path):
         "width": width,
         "height": height,
         "display_aspect": display_aspect,
+        "video_start": _finite(video.get("start_time")) or 0,
         "fps": fps,
         "frame_count": int(_positive(video.get("nb_frames"), max(1, round(duration * fps)))),
         "has_audio": audio is not None,
@@ -232,14 +234,15 @@ def _caption_word(word, identity, *, clean=_clean_text):
     start, end = _finite(word.get("start")), _finite(word.get("end"))
     explicit = word.get("timing", word.get("timing_source", word.get("timingSource")))
     has_evidence = start is not None and end is not None and 0 <= start < end
-    if not has_evidence or explicit in ("estimated", "approximate", "segment", "interpolated", "unknown", "none"):
-        timing = "estimated"
+    if not has_evidence or explicit in ("estimated", "approximate", "segment", "interpolated", "unknown", "none", "invalidated"):
+        timing = "invalidated" if explicit == "invalidated" else "estimated"
+        start = end = None
     else:
         timing = "manual" if explicit in ("manual", "verified", "reviewed") else "aligned"
     confidence = _finite(word.get("confidence", word.get("probability")))
     return CaptionWord(start if has_evidence else None, end if has_evidence else None, text,
                        str(word.get("id") or identity), timing, confidence, word.get("join_left") is True,
-                       _flag_names(word.get("review_flags", word.get("flags"))))
+                       _flag_names(word.get("review_flags", word.get("flags"))), word.get("segmentId"))
 
 
 def _sentences(start, end, text, words):
@@ -276,9 +279,11 @@ def _speech_segments(transcript, duration):
         if text and end > start:
             words = []
             segment_flags = _flag_names(item.get("review_flags"))
+            segment_id = item.get("id") if isinstance(item.get("id"), str) else None
             for word_index, word in enumerate(item.get("words") or []):
                 token = _caption_word(word, f"w{segment_index}:{word_index}")
                 if token:
+                    token = token._replace(segment_id=segment_id or token.segment_id)
                     if segment_flags:
                         token = token._replace(review_flags=tuple(dict.fromkeys((*token.review_flags, *segment_flags))))
                     if token.start is not None and token.end is not None:
@@ -288,6 +293,19 @@ def _speech_segments(transcript, duration):
                         else:
                             token = token._replace(start=None, end=None, timing="estimated")
                     words.append(token)
+            # CTC/Whisper word evidence can be partial. Never replace the complete segment text with surviving timings.
+            if words and "".join(text.split()) != "".join(_caption_text(words).split()):
+                from transcript_store import _preserve_word_times
+
+                prior = {word.id: word for word in words}
+                evidence = [{"id": word.id, "text": word.text, "sourceStart": word.start,
+                             "sourceEnd": word.end, "alignmentState": word.timing} for word in words]
+                recovered = _preserve_word_times(evidence, text, 0)
+                words = [prior.get(part["id"]) or CaptionWord(None, None, part["text"], f"{part['id']}:{segment_index}",
+                         part["alignmentState"], review_flags=segment_flags, segment_id=segment_id) for part in recovered]
+            if not words and segment_id:
+                words = [CaptionWord(None, None, token, f"{segment_id}:word-{i + 1}", "estimated",
+                                     review_flags=segment_flags, segment_id=segment_id) for i, token in enumerate(text.split())]
             segments.extend(_sentences(start, end, text, words))
     return sorted(segments, key=lambda segment: (segment[0], segment[1]))
 
@@ -647,7 +665,10 @@ def _estimated_cues(words, start, end, columns):
         left = start + (end - start) * elapsed / total
         elapsed += max(1, _caption_width(group))
         right = start + (end - start) * elapsed / total
-        yield CaptionCue(left, right, _caption_rows(group, columns), ("estimated_timing",))
+        aligned = [word for word in group if word.start is not None and word.end is not None]
+        first = min([left, *(word.start for word in aligned)])
+        last = max([right, *(word.end for word in aligned)])
+        yield CaptionCue(first, last, _caption_rows(group, columns), ("estimated_timing",))
 
 
 def _make_disjoint(cues):
@@ -689,7 +710,9 @@ def _clip_cues(segments, start, end, columns):
                          for word in words if word.end > start and word.start < end)
             continue
         tokens = tuple(
-            word._replace(start=None, end=None, timing="estimated") for word in words
+            word if word.start is None or word.end is None else
+            word._replace(start=max(start, word.start) - start, end=min(end, word.end) - start)
+            for word in words if word.start is None or word.end is None or (word.end > start and word.start < end)
         ) or tuple(CaptionWord(None, None, token, f"s{index}:{offset}", "estimated")
                    for offset, token in enumerate(text.split()))
         cues.extend(_estimated_cues(tokens, max(start, left) - start, min(end, right) - start, columns))
@@ -798,6 +821,8 @@ def _review_cues(cues, *, glossary=None, use_context=False):
         raw_text = {word.id: word.text for word in cue.words}
         words = [
             {"id": word.id, "start": word.start, "end": word.end, "text": word.text, "timing": word.timing,
+             "alignmentState": word.timing,
+             **({"segmentId": word.segment_id} if word.segment_id else {}),
              **({"source_text": raw_text[word.id]} if raw_text[word.id] != word.text else {}),
              **({"join_left": True} if word.join_left else {}),
              **({"review_flags": list(word.review_flags)} if word.review_flags else {}),
@@ -806,7 +831,8 @@ def _review_cues(cues, *, glossary=None, use_context=False):
         ]
         timing = "aligned" if all(word["timing"] in ("aligned", "manual") for word in words) else "estimated"
         flags = list(dict.fromkeys((*corrected.flags, *(flag for word in corrected.words for flag in word.review_flags))))
-        drafts.append({"id": f"cue-{index:03d}", "start": corrected.start, "end": corrected.end,
+        drafts.append({"id": f"cue-{index:03d}", "start": corrected.start, "end": corrected.end, "timebase": "clip-seconds",
+                       "segmentIds": list(dict.fromkeys(word.segment_id for word in corrected.words if word.segment_id)),
                        "text": corrected.text, "words": words, "flags": flags, "timing": timing,
                        **({"raw_text": cue.text, "corrections": corrections} if corrections else {})})
     if use_context:
@@ -820,16 +846,22 @@ def _review_cues(cues, *, glossary=None, use_context=False):
 
 
 _TITLE_COLUMNS = 22
+_TITLE_POLICY_VERSION = "headline-policy-v2"
+_TITLE_MIN_CHARS = 8
+_TITLE_MAX_CHARS = 42
+_TITLE_QUALIFIER_GAP = 3.5
 _TITLE_GREETING = re.compile(r"^(?:안녕하세요|반갑습니다|여러분\s+안녕|오늘도\s+시청|시청해\s+주셔서|구독과\s+좋아요|hello|hi\s+everyone|welcome|thanks\s+for\s+watching)\b", re.I)
 _TITLE_FILLER = re.compile(r"^(?:여러분|그러니까|아무튼|어쨌든|그게|이게|그거|이거|그렇죠|물론|음|어|자|네|well|um|uh|okay)\b", re.I)
 _TITLE_SENTENCE = re.compile(
     r"(?<=[.!?。！？…])\s+|(?<=[.!?。！？…][”’\"'」』])\s+"
     r"|(?<=(?:입니다|습니다|습니까|했어요|됐어요|되나요|잖아요|있어요|없어요))\s+"
 )
-_TITLE_CLAUSE = re.compile(r"\s*[,;，；]\s+")
 _TITLE_ENDING = re.compile(r"(?:니다|니까|겠죠|어요|아요|지요|된다|한다|있다|없다|했다|이다|세요|[!?！？])$")
 _TITLE_INSIGHT = re.compile(r"비밀|핵심|원인|실수|단\s*하나|왜\s|\b(?:why|mistake|secret)\b", re.I)
 _TITLE_WORD = re.compile(r"[가-힣]{2,}|[A-Za-z]{3,}|\d+(?:[.,]\d+)*")
+_TITLE_QUALIFIER = re.compile(r"^(?:다만|하지만|단[, ]|예외로|그런데|조건은|일부만|이 경우|(?:only|except|provided|however)\b)", re.I)
+_TITLE_RETRACTION = re.compile(r"철회|정정|사실이\s*아니|측정\s*오류|잘못\s*(?:알|전달|말)|\b(?:retracted|correction|was wrong)\b", re.I)
+_TITLE_QUOTE = re.compile(r"[‘’“”\"「」『』]|(?:라고|다고)\s*(?:말|전했|주장|밝혔)")
 _TITLE_TOPIC_IGNORE = frozenset("안녕하세요 여러분 오늘 이제 그러니까 그리고 정말 가장 먼저 바로 있습니다 합니다 그래서 때문 때문에 이런 저런 그런 이것 그것 the this that with what when from have just your they will like".split())
 
 
@@ -839,61 +871,76 @@ def _title_topics(text):
             not in _TITLE_TOPIC_IGNORE}
 
 
-def _short_title(text):
-    best = ""
-    for match in re.finditer(r"\S+", text):
-        prefix = text[:match.end()].rstrip(" ,.;:，、") + "…"
-        if len(_wrap(prefix, _TITLE_COLUMNS)) > 2:
-            break
-        best = prefix
-    if best:
-        return best
-    for end in range(1, len(text) + 1):
-        prefix = text[:end] + "…"
-        if len(_wrap(prefix, _TITLE_COLUMNS)) > 2:
-            return text[:end - 1] + "…"
-    return text
-
-
-def _video_title(segments, start, end, label, index):
-    """Rank verbatim phrases across the selected clip using only in-clip speech."""
+def select_headline(segments, start, end, *, transcript_revision=None, has_audio=True, failed=False):
+    """Read complete in-clip speech; decline where brevity would change meaning."""
+    state = {"mode": "automatic", "text": "", "headlineRevision": 1, "clipRevision": 1,
+             "transcriptRevision": transcript_revision, "policyVersion": _TITLE_POLICY_VERSION, "stale": False}
     spoken = []
+    crosses_boundary = False
     for left, right, text, words in segments:
         if right <= start or left >= end:
             continue
-        if left < start or right > end:
-            inside = [word for word in words if word.timing != "estimated" and word.start is not None
-                      and word.start >= start and word.end is not None and word.end <= end]
-            text = _caption_text(inside)
-        for phrase in _TITLE_SENTENCE.split(text):
+        if left < start - .000001 or right > end + .000001:
+            crosses_boundary = True
+            continue
+        for phrase in _TITLE_SENTENCE.split(_clean_text(text)):
             phrase = phrase.strip(" .。,:;，；-–—")
-            if _cell_width(phrase) >= 7 and _TITLE_WORD.search(phrase):
-                spoken.append(phrase)
-    topics_by_phrase = [_title_topics(phrase) for phrase in spoken]
+            if phrase and _TITLE_WORD.search(phrase):
+                spoken.append((left, right, phrase, words))
+    topics_by_phrase = [_title_topics(item[2]) for item in spoken]
     support = Counter(term for topics in topics_by_phrase for term in topics)
     candidates = []
-    for phrase, topics in zip(spoken, topics_by_phrase):
-        for excerpt in dict.fromkeys((phrase, *_TITLE_CLAUSE.split(phrase))):
-            excerpt = excerpt.strip(" .。,:;，；-–—")
-            excerpt_topics = _title_topics(excerpt)
-            width = _cell_width(excerpt)
-            if width < 10 or not excerpt_topics:
+    semantic_risk = too_long = False
+    for index, (left, right, phrase, words) in enumerate(spoken):
+        if (_TITLE_GREETING.search(phrase) or _TITLE_FILLER.search(phrase) or _DEPENDENT_OPENING.search(phrase)
+                or _TITLE_QUALIFIER.search(phrase) or _CONNECTIVE_END.search(phrase) or len(phrase) < _TITLE_MIN_CHARS):
+            continue
+        if _TITLE_QUOTE.search(phrase) or _TITLE_RETRACTION.search(phrase):
+            semantic_risk = True
+            continue
+        nearby = [item for item in spoken[index + 1:index + 4] if item[0] - right <= _TITLE_QUALIFIER_GAP]
+        if any(_TITLE_RETRACTION.search(item[2]) for item in nearby):
+            semantic_risk = True
+            continue
+        excerpt, used_words = phrase, list(words)
+        if nearby and _TITLE_QUALIFIER.search(nearby[0][2]):
+            excerpt = f"{phrase}. {nearby[0][2]}"
+            right = max(right, nearby[0][1])
+            used_words.extend(nearby[0][3])
+            if len(excerpt) > _TITLE_MAX_CHARS or len(_wrap(excerpt, _TITLE_COLUMNS)) > 2:
+                semantic_risk = True
                 continue
-            fits = len(_wrap(excerpt, _TITLE_COLUMNS)) <= 2
-            repeated = sum(min(2, support[term] - (term in topics)) for term in excerpt_topics)
-            score = (1.3 * bool(_TITLE_INSIGHT.search(excerpt)) + 0.65 * bool(_HOOK.search(excerpt))
-                     + 2.2 * bool(re.search(r"\d", excerpt)) + 1.6 * bool(_TITLE_ENDING.search(excerpt))
-                     + 0.75 * min(5, repeated)
-                     + 0.35 * min(6, len(excerpt_topics)) + 1.8 * fits - 1.5 * (excerpt != phrase)
-                     - 8 * bool(_TITLE_GREETING.search(excerpt)) - 3.5 * bool(_TITLE_FILLER.search(excerpt))
-                     - 2.6 * bool(_DEPENDENT_OPENING.search(excerpt)) - 2.2 * bool(_CONNECTIVE_END.search(excerpt))
-                     - 0.10 * max(0, 19 - width)
-                     - 0.075 * max(0, width - 2 * _TITLE_COLUMNS))
-            candidates.append((score, excerpt, fits))
+        if len(excerpt) > _TITLE_MAX_CHARS or len(_wrap(excerpt, _TITLE_COLUMNS)) > 2:
+            too_long = True
+            continue
+        topics = topics_by_phrase[index]
+        repeated = sum(min(2, support[term] - 1) for term in topics)
+        score = (1.3 * bool(_TITLE_INSIGHT.search(excerpt)) + .65 * bool(_HOOK.search(excerpt))
+                 + 2.2 * bool(re.search(r"\d", excerpt)) + 1.6 * bool(_TITLE_ENDING.search(excerpt))
+                 + .75 * min(5, repeated) + .35 * min(6, len(topics)) - .1 * max(0, 19 - _cell_width(excerpt)))
+        evidence = {"sourceStart": left, "sourceEnd": right, "text": excerpt,
+                    "segmentIds": list(dict.fromkeys(word.segment_id for word in used_words if word.segment_id)),
+                    "wordIds": list(dict.fromkeys(word.id for word in used_words))}
+        candidates.append((score, excerpt, evidence))
     if not candidates:
-        return f"{label} 하이라이트 {index:02d}"
-    _, excerpt, fits = max(candidates, key=lambda item: item[0])
-    return excerpt if fits else _short_title(excerpt)
+        reason = ("semantic-risk" if semantic_risk else "too-long" if too_long else "no-substantive-candidate" if spoken
+                  else "source-boundary-cut" if crosses_boundary else "no-audio" if not has_audio else
+                  "asr-unavailable" if failed else "no-speech")
+        return {**state, "reasonCode": reason, "evidence": None}
+    _, excerpt, evidence = max(candidates, key=lambda item: item[0])
+    return {**state, "text": excerpt, "reasonCode": None, "evidence": evidence}
+
+
+def _video_title(segments, start, end, label, index):
+    return select_headline(segments, start, end)["text"] or f"{label} 하이라이트 {index:02d}"
+
+
+def _title_render_rows(headline):
+    """Keep manual wording intact and shrink the painted type to fit two rows."""
+    columns = _TITLE_COLUMNS
+    while len(lines := _wrap(headline, columns)) > 2:
+        columns += 1
+    return lines, round(82 * _TITLE_COLUMNS / columns)
 
 
 def _ass_color(hex_color):
@@ -991,8 +1038,8 @@ def _write_ass(path, cues, headline, length, preset, settings, font_size, column
         "", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     if headline:
-        lines = _wrap(headline, _TITLE_COLUMNS)
-        title = _ass_text("\n".join(lines[:2])) + ("…" if len(lines) > 2 else "")
+        lines, title_size = _title_render_rows(headline)
+        title = _ass_text("\n".join(lines))
         if r"\N" in title:
             title = title.replace(r"\N", rf"\N{{\c{accent}}}", 1)
         else:
@@ -1002,7 +1049,7 @@ def _write_ass(path, cues, headline, length, preset, settings, font_size, column
                   else f"\\an2\\pos(520,{_TITLE_PANEL_ANCHOR})")
         definitions.append(
             f"Dialogue: 0,0:00:00.00,{_ass_time(length)},Title,,0,0,0,,"
-            f"{{{anchor}{boundary}}}{title}"
+            f"{{{anchor}{boundary}\\fs{title_size}}}{title}"
         )
 
     def append(start, end, contents):
@@ -1112,9 +1159,10 @@ def _render(source, working, filename, start, end, graph, media, report, music=N
 
 
 def _analyze_windows(source, media, count, preset, captions, transcript, language, asr_profile, glossary, target_length,
-                     duration_range, progress, warnings):
+                     duration_range, progress, warnings, transcript_resolver=None):
     progress("transcribe", 12)
     asr_unavailable = False
+    transcript_result = None
     if transcript is not None:
         try:
             segments = _speech_segments(transcript, media["duration"])
@@ -1122,6 +1170,18 @@ def _analyze_windows(source, media, count, preset, captions, transcript, languag
             raise PipelineError("자막 파일을 읽을 수 없습니다.") from exception
         if not segments:
             warnings.append("자막 파일에서 영상 범위 안의 문장을 찾지 못했습니다.")
+    elif media["has_audio"] and transcript_resolver is not None:
+        from transcript_store import speech_from_transcript
+
+        transcript_result = transcript_resolver(source, media)
+        transcript_document = transcript_result.get("document")
+        segments = _speech_segments(speech_from_transcript(transcript_document), media["duration"]) if transcript_document else []
+        status = transcript_result.get("status")
+        asr_unavailable = not segments and status in {"failed", "interrupted", "cancelled"}
+        if status in {"partial", "cancelled", "interrupted"}:
+            warnings.append("전사를 마친 구간은 유지했습니다. 미완료 구간을 확인하고 필요한 경우 다시 인식해 주세요.")
+        if status == "cancelled":
+            return segments, [], "transcript-cancelled", transcript_result
     elif media["has_audio"]:
         try:
             from asr import transcribe
@@ -1169,7 +1229,7 @@ def _analyze_windows(source, media, count, preset, captions, transcript, languag
             warnings.append("원본 길이에 맞춰 쇼츠 길이를 조정했습니다.")
         if any(previous[1] - current[0] > 0.02 for previous, current in zip(windows, windows[1:])):
             warnings.append("원본이 짧아 일부 쇼츠의 영상 구간이 겹칩니다.")
-    return segments, windows, selection
+    return segments, windows, selection, transcript_result
 
 
 def _approved_clips(clips, count, length):
@@ -1192,7 +1252,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
                  duration_max=None, on_progress=None,
                  transcript=None, caption_settings=None, language=None, headline=None, resolution=None,
                  caption_style=None, prepare_only=False, approved_clips=None, asr_profile="standard", glossary=None,
-                 backgroundMusic=None):
+                 backgroundMusic=None, headline_mode=None, transcript_resolver=None):
     """Prepare caption drafts, render reviewed snapshots, or render an automatic job."""
     if prepare_only and approved_clips is not None:
         raise PipelineError("초안 준비와 검수본 내보내기를 한 번에 실행할 수 없습니다.")
@@ -1239,10 +1299,11 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
         return {"clips": [], "warnings": warnings, "source": media, "selection": "uniform", "captions": False}
     if approved_clips is None and not has_range and count > media["frame_count"]:
         raise PipelineError(f"이 영상은 최대 {media['frame_count']}개의 서로 다른 쇼츠를 만들 수 있습니다.")
+    transcript_result = None
     if approved_clips is None:
-        segments, windows, selection = _analyze_windows(
+        segments, windows, selection, transcript_result = _analyze_windows(
             source, media, count, preset, captions, transcript, language, asr_profile, glossary, target_length,
-            (minimum, maximum) if has_range else None, progress, warnings,
+            (minimum, maximum) if has_range else None, progress, warnings, transcript_resolver,
         )
         approved = None
     else:
@@ -1252,32 +1313,64 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
     render_preset = PRESETS[preset]
     headlines_enabled = settings.get("show_headline", settings.get("show_title", True))
     supplied_headline = _clean_text(headline or settings.get("title"))[:110]
+    mode = headline_mode or ("disabled" if not headlines_enabled else "manual" if supplied_headline else "automatic")
+    if mode not in {"automatic", "manual", "none", "disabled"}:
+        raise PipelineError("제목 표시 방식을 확인해 주세요.")
+    transcript_ref = ({key: transcript_result[key] for key in ("id", "status", "sourceId", "sourceRevision", "transcriptRevision")}
+                      if transcript_result else None)
+    if transcript_ref:
+        recognition_windows = transcript_result.get("windows", [])
+        runtime = [item["provenance"] for item in recognition_windows if item.get("provenance") and
+                   item["status"] in {"succeeded", "no-speech"}]
+        transcript_ref.update(totalWindows=len(recognition_windows), completedWindows=sum(
+            item["status"] in {"succeeded", "no-speech"} for item in recognition_windows),
+            models=list(dict.fromkeys((item.get("model"), item.get("device"), item.get("computeType")) for item in runtime)))
+    transcript_revision = transcript_ref["transcriptRevision"] if transcript_ref and transcript_ref["transcriptRevision"] else None
     font_size = _CAPTION_SIZES.get(str(settings.get("size")), _CAPTION_SIZES["medium"])
     columns = math.floor(795 / (font_size * 0.55))
     planned = []
     for index, (start, end) in enumerate(windows, 1):
+        fallback_name = f"{render_preset.label} 하이라이트 {index:02d}"
+        draft_cues = None
         if approved is not None:
             item = approved[index - 1]
-            title = _clean_text(item.get("title"))[:110] or f"{render_preset.label} 하이라이트 {index:02d}"
+            title = _clean_text(item.get("title"))[:110] or fallback_name
             headline_text = _clean_text(item.get("headline", title))[:110]
             printed_headline = headline_text if headlines_enabled else ""
             cues = approved_caption_cues(item["cues"], end - start, columns) if captions else []
+            headline_state = item.get("headlineState") or {"mode": "manual" if printed_headline else "none", "text": printed_headline,
+                                                          "evidenceStatus": "legacy-unverified"}
         else:
-            title = supplied_headline or _video_title(segments, start, end, render_preset.label, index)
-            printed_headline = title if headlines_enabled and (segments or supplied_headline) else ""
             cues = _clip_cues(segments, start, end, columns) if captions else []
-        planned.append((start, end, title, printed_headline, cues))
+            if prepare_only:
+                draft_cues = _review_cues(cues, glossary=glossary, use_context=transcript is None)
+            if mode == "automatic":
+                surface = {word["id"]: word["text"] for cue in draft_cues or [] for word in cue["words"]}
+                title_rows = [(left, right, _caption_text([word._replace(text=surface.get(word.id, word.text)) for word in words])
+                               if words and any(surface.get(word.id, word.text) != word.text for word in words) else text, words)
+                              for left, right, text, words in segments]
+                headline_state = select_headline(title_rows, start, end, transcript_revision=transcript_revision,
+                                                 has_audio=media["has_audio"], failed=(transcript_ref or {}).get("status") == "failed")
+            else:
+                headline_state = {"mode": mode, "text": supplied_headline if mode == "manual" else "", "reasonCode":
+                                  "disabled-by-user" if mode == "disabled" else "user-cleared" if mode == "none" else None,
+                                  "headlineRevision": 1, "clipRevision": 1, "transcriptRevision": transcript_revision,
+                                  "policyVersion": _TITLE_POLICY_VERSION, "stale": False, "evidence": None}
+            printed_headline = headline_state["text"]
+            title = printed_headline or fallback_name
+        planned.append((start, end, title, printed_headline, cues, draft_cues, headline_state))
     if captions and segments and not any(item[4] for item in planned):
         warnings.append("선택한 영상 구간에 표시할 자막이 없습니다.")
 
     if prepare_only:
         drafts = [{"id": f"clip-{index:02d}", "start": start, "end": end, "duration": end - start,
-                   "title": title, "headline": printed, "reviewed": False,
-                   "cues": _review_cues(cues, glossary=glossary, use_context=transcript is None)}
-                  for index, (start, end, title, printed, cues) in enumerate(planned, 1)]
+                   "title": title, "displayName": f"{render_preset.label} 하이라이트 {index:02d}",
+                   "headline": printed, "headlineState": headline_state, "reviewed": False,
+                   "clipRevision": 1, "usesTranscriptRevision": transcript_revision, "cues": draft_cues or []}
+                  for index, (start, end, title, printed, _, draft_cues, headline_state) in enumerate(planned, 1)]
         progress("done", 100)
         return {"clips": drafts, "warnings": warnings, "source": media, "selection": selection,
-                "captions": any(item["cues"] for item in drafts)}
+                "captions": any(item["cues"] for item in drafts), "transcript": transcript_ref}
 
     output_dir.mkdir(parents=True, exist_ok=True)
     clips = []
@@ -1288,7 +1381,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
             from background_music import write_loop
 
             write_loop(working / "background.wav", music["track"])
-        for index, (start, end, title, printed_headline, cues) in enumerate(planned, 1):
+        for index, (start, end, title, printed_headline, cues, _, headline_state) in enumerate(planned, 1):
             stem = f"clip-{index:02d}"
             filename = f"{stem}.mp4"
             subtitle = f"{stem}.srt" if cues else None
@@ -1314,6 +1407,7 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
             thumbnail = _render(source, working, filename, start, end, graph, media, report, music)
             clips.append({
                 "filename": filename, "thumbnail": thumbnail, "subtitle": subtitle, "title": title,
+                "headlineState": headline_state,
                 "start": round(start, 3), "end": round(end, 3), "duration": round(end - start, 3),
                 "width": width, "height": width * 16 // 9,
             })
@@ -1324,4 +1418,4 @@ def run_pipeline(source, output_dir, *, count, preset, captions=True, duration=3
                     (working / item).replace(output_dir / item)
     progress("done", 100)
     return {"clips": clips, "warnings": warnings, "source": media, "selection": selection,
-            "captions": any(clip["subtitle"] for clip in clips)}
+            "captions": any(clip["subtitle"] for clip in clips), "transcript": transcript_ref}

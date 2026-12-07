@@ -10,6 +10,16 @@ from functools import lru_cache
 
 _HANGUL = re.compile(r"[가-힣]")
 _PROTECTED_CHARACTERS = re.compile(r"[0-9A-Za-z₩%$€±]")
+_LITERAL_NOUNS = re.compile(r"(?<![가-힣])(?:실수|홀수|짝수|철수)(?![가-힣])")
+_NAME_BEFORE_TITLE = re.compile(r"[가-힣]{2,16}(?=[ \t]*(?:씨|님|작가|기자|대표|교수|팀장|박사|브랜드)"
+                                r"(?:은|는|이|가|께|과|의|와|에게|를|을|도)?(?![가-힣]))")
+_NUMBER_OR_UNIT = re.compile(r"[+−-]?\d+(?:[.,:/~−–-]\d+)*(?:[백천만억조]\d*)*"
+                            r"(?:[ \t]*(?:퍼센트|원|달러|유로|명|개|건|번|회|분|초|시|일|년|월|주|배|kg|km|mL|%|％|‰|℃))?"
+                            r"|(?<![가-힣])(?:[영공일이삼사오육칠팔구십백천만억조]+|한|두|세|네)[ \t]*"
+                            r"(?:억원|만원|원|명|분|초|회|건|년|%|％)(?![가-힣])")
+_FOREIGN_WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:['’_-][A-Za-z0-9]+)*")
+_MEANING_SPAN = re.compile(r"(?<![가-힣])(?:(?:안|못)[ \t]+[가-힣]+|(?:아니|아닌|않|없)[가-힣]*|"
+                           r"[가-힣]*(?:다면|라면|으면|되면|한다면)|[가-힣]+지[ \t]+않[가-힣]*)(?![가-힣])")
 _NEGATION = {"안", "못", "않", "없", "아니", "말", "아니다", "못하", "안되"}
 _QUOTATIONS = {"‘": "’", "“": "”", "「": "」", "『": "』", "《": "》", "〈": "〉", "'": "'", '"': '"'}
 _BOUND_NOUNS = {"데", "것", "수", "줄", "바", "지", "때", "대로", "만큼", "뿐"}
@@ -86,6 +96,11 @@ def _token_key(tokens):
     return tuple((token.form, token.tag) for token in tokens)
 
 
+def _protected_surface(line):
+    patterns = (_LITERAL_NOUNS, _NAME_BEFORE_TITLE, _NUMBER_OR_UNIT, _FOREIGN_WORD, _MEANING_SPAN)
+    return [match.span() for pattern in patterns for match in pattern.finditer(line)]
+
+
 def _token_bounds(line, tokens):
     _, _, positions = _space_map(line)
     return [(token, positions[token.start], positions[token.start + token.len])
@@ -158,6 +173,7 @@ def _safe_line_spacing(line, kiwi, glossary, quoted):
 
     bounds = _token_bounds(guess, new_tokens)
     blocked = _protected_spans(guess, bounds, glossary)
+    blocked.extend((positions[start], positions[end]) for start, end in _protected_surface(line))
     blocked.extend((positions[a], positions[b]) for a, b in quoted)
     allowed = []
     for boundary in sorted(original_gaps ^ guessed_gaps):
@@ -184,7 +200,7 @@ def _safe_line_spacing(line, kiwi, glossary, quoted):
 
 
 def _span_is_protected(text, start, end, glossary):
-    if any(start < right and end > left for left, right in _quotes(text)):
+    if any(start < right and end > left for left, right in _quotes(text) + _protected_surface(text)):
         return True
     _, _, offsets = _space_map(text)
     index, stop = offsets[start], offsets[end]
@@ -208,6 +224,7 @@ def _known_spelling(text, glossary):
             after = text[:start] + replacement + text[end:]
             yield {"kind": "standard_spelling", "status": "unreviewed", "rule": rule,
                    "original": text, "suggested_text": after,
+                   "expectedText": text, "range": {"start": start, "end": end}, "replacement": replacement,
                    "evidence": {"type": "orthography_rule", "authority": "국립국어원", "url": url,
                                 "before": before, "after": replacement, "offset": start}}
 
@@ -244,17 +261,18 @@ def _paired_spelling(text, glossary, evidence):
         if suffix and (not _APPROVED_PARTICLE.fullmatch(suffix) or not _letters(before).endswith(suffix)):
             continue
         matches = list(re.finditer(r"(?<!\w)" + re.escape(before) + r"(?!\w)", text))
-        if len(matches) != 1 or _span_is_protected(text, matches[0].start(), matches[0].end(), ()):
+        if len(matches) != 1 or _span_is_protected(text, matches[0].start(), matches[0].end(), glossary):
             continue
         match = matches[0]
         yield {"kind": "glossary_second_opinion", "status": "unreviewed", "rule": "paired-audio",
                "original": text, "suggested_text": text[:match.start()] + after + text[match.end():],
+               "expectedText": text, "range": {"start": match.start(), "end": match.end()}, "replacement": after,
                "start": start, "end": end,
                "evidence": {"type": "overlapping_audio_model", "model": pair["model"], "start": alt_start,
                             "end": alt_end, "confidence": confidence, "before": before, "after": after}}
 
 
-def review_orthography(text, *, glossary=None, evidence=()):
+def review_orthography(text, *, glossary=None, evidence=(), transcript_revision=None):
     """Return safe whitespace edits and review-only proposals; never rewrite a claim."""
     if not isinstance(text, str):
         raise TypeError("Caption text must be a string.")
@@ -279,8 +297,13 @@ def review_orthography(text, *, glossary=None, evidence=()):
     changes = [{
         "kind": "spacing", "status": "applied", "rule": "identity-preserving-whitespace",
         "original": normalized, "suggested_text": corrected,
+        "expectedText": normalized, "range": {"start": 0, "end": len(normalized)}, "replacement": corrected,
+        "edits": edits,
         "evidence": {"type": "morphology_match", "tool": "Kiwi", "rules": sorted({edit["rule"] for edit in edits})},
     }] if edits else []
     changes.extend(_known_spelling(corrected, terms))
     changes.extend(_paired_spelling(corrected, terms, evidence))
+    if type(transcript_revision) is int and transcript_revision >= 0:
+        for change in changes:
+            change["transcriptRevision"] = transcript_revision
     return {"text": corrected, "corrections": changes, "spacing_edits": edits}

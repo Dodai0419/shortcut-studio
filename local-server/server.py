@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -24,6 +25,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from youtube import download_youtube, youtube_url
+from transcript_store import TranscriptError, TranscriptStore, source_fingerprint
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -33,7 +35,8 @@ BUFFER_SIZE = 1024 * 1024
 PRESETS = {"lecture", "review", "sports", "creator", "interview", "gaming", "brand"}
 VIDEO_TYPES = {".mp4", ".mov", ".m4v", ".mkv", ".webm", ".avi"}
 FILE_TYPES = {".mp4", ".jpg", ".jpeg", ".png", ".webp", ".srt", ".vtt"}
-JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(download|files/[^/]+|review|source))?/?$")
+JOB_PATH = re.compile(r"/api/jobs/([a-f0-9]{32})(?:/(download|files/[^/]+|review|source|headline))?/?$")
+TRANSCRIPT_PATH = re.compile(r"/api/transcripts/([a-f0-9]{32})(?:/(retry|cancel|align))?/?$")
 INTERRUPTED = "서버가 다시 시작되어 작업이 중단됐습니다. 다시 생성해 주세요."
 STAGES = {"probe": "analyzing", "transcribe": "transcribing", "select": "analyzing", "render": "rendering"}
 
@@ -89,6 +92,7 @@ def parse_settings(query):
     language = choices(query, "language", "auto", {"auto", "ko", "en", "ja", "zh"})
     appearance = choices(query, "caption_style", "outline", {"outline", "boxed"})
     headline = " ".join(query.get("headline", [""])[0].split())[:110]
+    headline_mode = choices(query, "headline_mode", "legacy", {"legacy", "automatic", "manual", "none", "disabled"})
     glossary = query.get("glossary", [""])[0].strip()
     if len(glossary) > 700:
         raise JobError("확인할 이름이나 용어는 700자 이내로 입력해 주세요.")
@@ -98,6 +102,7 @@ def parse_settings(query):
         **duration_settings(query),
         "captions": choices(query, "captions", "true", {"true", "false"}) == "true",
         "headline": headline or None,
+        "headline_mode": None if headline_mode == "legacy" else headline_mode,
         "language": None if language == "auto" else language,
         "asr_profile": choices(query, "asr_profile", "standard", {"standard", "quality"}),
         "glossary": glossary or None,
@@ -133,7 +138,29 @@ def write_json(path, data):
     temporary.replace(path)
 
 
-def approved_clips(proposed, draft):
+def _cue_signature(cues):
+    return hashlib.sha256(json.dumps([(item["id"], round(item["start"], 3), round(item["end"], 3),
+                                       " ".join(item["text"].split())) for item in cues],
+                                     ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _draft_headline(clip, cues):
+    from pipeline import _speech_segments, select_headline
+
+    offset = clip["start"]
+    source_cues = [{**cue, "start": offset + cue["start"], "end": offset + cue["end"],
+                    "words": [{**word, "start": offset + word["start"], "end": offset + word["end"]}
+                              for word in cue.get("words", []) if word.get("start") is not None and word.get("end") is not None]}
+                   for cue in cues]
+    segments = _speech_segments(source_cues, clip["end"])
+    proposal = select_headline(segments, clip["start"], clip["end"], transcript_revision=clip.get("usesTranscriptRevision"))
+    proposal["headlineRevision"] = (clip.get("headlineState") or {}).get("headlineRevision", 0) + 1
+    proposal["clipRevision"] = clip.get("clipRevision", 1)
+    proposal["captionRevision"] = 1 + int(_cue_signature(cues) != _cue_signature(clip["cues"]))
+    return proposal
+
+
+def approved_clips(proposed, draft, *, propose_title=False):
     if not isinstance(proposed, list) or len(proposed) != len(draft):
         raise JobError("검수할 쇼츠 목록이 바뀌었습니다. 작업을 다시 열어 주세요.")
     result = []
@@ -177,10 +204,47 @@ def approved_clips(proposed, draft):
             base = before.get(cue_id)
             if base and (start, end, text) == (round(base["start"], 3), round(base["end"], 3), base["text"]):
                 clean.update(timing=base.get("timing", "estimated"), words=base.get("words", []))
+            elif base and (start, end) == (round(base["start"], 3), round(base["end"], 3)):
+                from transcript_store import _preserve_word_times
+
+                evidence = [{**word, "sourceStart": word.get("start"), "sourceEnd": word.get("end"),
+                             "alignmentState": word.get("timing", "estimated")} for word in base.get("words", [])]
+                kept = _preserve_word_times(evidence, text, original.get("usesTranscriptRevision") or 0)
+                clean["words"] = [{**word, "start": word["sourceStart"], "end": word["sourceEnd"],
+                                   "timing": word["alignmentState"]} for word in kept]
             normalized.append(clean)
         title = " ".join(title.split())
-        headline = original.get("headline", title) if title == original["title"] else title
-        result.append({**original, "title": title, "headline": headline, "reviewed": True, "cues": normalized})
+        original_state = original.get("headlineState")
+        if original_state:
+            mode = incoming.get("headlineMode") or (original_state["mode"] if title in {original["title"], original_state["text"]}
+                                                    else "manual" if title else "none")
+            if mode not in ("automatic", "manual", "none", "disabled"):
+                raise JobError("제목 표시 방식을 확인해 주세요.")
+            signature = _cue_signature(normalized)
+            changed = signature != _cue_signature(original["cues"])
+            if propose_title:
+                new_state = _draft_headline(original, normalized)
+                new_state["signature"] = signature
+            elif mode == "automatic" and (changed or incoming.get("headlineRefresh")):
+                new_state = _draft_headline(original, normalized)
+                if incoming.get("headlineRefresh") != signature or title != new_state["text"]:
+                    raise JobError("자막이 바뀌었습니다. 현재 자막으로 제목을 다시 제안하거나 직접 입력해 주세요.", 409)
+            elif mode == "automatic":
+                new_state = original_state
+            else:
+                new_state = {**original_state, "mode": mode, "text": title if mode == "manual" else "",
+                             "reasonCode": "disabled-by-user" if mode == "disabled" else "user-cleared" if mode == "none" else None,
+                             "evidence": None if mode != "manual" or title != original_state["text"] else original_state.get("evidence"),
+                             "captionRevision": 1 + int(changed), "stale": False,
+                             "headlineRevision": original_state.get("headlineRevision", 0) + int(mode != original_state["mode"] or
+                                                                                                title != original_state["text"])}
+            headline = new_state["text"]
+            title = headline or original.get("displayName") or (original["title"] if not original.get("headline") else "")
+            result.append({**original, "title": title, "headline": headline, "headlineState": new_state,
+                           "reviewed": True, "cues": normalized})
+        else:
+            headline = original.get("headline", title) if title == original["title"] else title
+            result.append({**original, "title": title, "headline": headline, "reviewed": True, "cues": normalized})
     return result
 
 
@@ -243,6 +307,7 @@ class Jobs:
         self.archive_lock = threading.Lock()
         self.capacity = threading.BoundedSemaphore(8)
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="render")
+        self.transcripts = TranscriptStore(JOB_ROOT / ".transcripts")
         for file in JOB_ROOT.glob("*/job.json"):
             try:
                 state = self.read(file.parent.name)
@@ -283,6 +348,109 @@ class Jobs:
         except FileNotFoundError:
             raise JobError("자막 초안을 찾을 수 없습니다.", 404) from None
 
+    def transcript_source(self, owner, job_id):
+        if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{32}", job_id):
+            raise JobError("원본 업로드 작업을 확인해 주세요.", 404)
+        folder = (JOB_ROOT / job_id).resolve()
+        if not folder.is_relative_to(JOB_ROOT):
+            raise JobError("원본 업로드 작업을 확인해 주세요.", 404)
+        try:
+            marker = (folder / "transcript.owner").read_text(encoding="ascii")
+        except FileNotFoundError:
+            marker = ""
+        if not owner or not marker or not secrets.compare_digest(marker, owner):
+            raise JobError("원본을 올린 브라우저에서 다시 시도해 주세요.", 403)
+        sources = list(folder.glob("source.*"))
+        if not sources and (folder / "draft.json").is_file():
+            sources = [folder / self.read_draft(job_id)["source_path"]]
+        if len(sources) != 1 or not sources[0].resolve().is_relative_to(folder) or not sources[0].is_file():
+            raise JobError("원본 영상이 연결되어 있어야 합니다. 같은 원본을 다시 올려 주세요.", 409)
+        return sources[0].resolve()
+
+    def begin_transcript(self, owner, job_id, source, media, config):
+        from asr import recognition_cache_settings
+
+        settings = recognition_cache_settings(profile=config.get("asr_profile", "standard"), language=config.get("language"),
+                                              glossary=config.get("glossary"), audio_index=media.get("audio_index"))
+        return self.transcripts.begin(owner, source, media, settings, job_id)
+
+    def resolve_transcript(self, owner, job_id, source, media, config, reference):
+        if reference:
+            identifier, revision = reference
+            self.transcripts.verify_source(owner, identifier, source, media.get("audio_index"), revision)
+            return self.transcripts.view(owner, identifier, revision)
+        from asr import transcribe_report
+
+        transcript = self.begin_transcript(owner, job_id, source, media, config)
+        identifier = transcript["id"]
+        self.update(job_id, transcript={"id": identifier, "status": transcript["status"]})
+        if self.transcripts.reserve(owner, identifier, job_id=job_id):
+            return self.transcripts.run(owner, identifier, source, recognition=transcribe_report)
+        return self.transcripts.view(owner, identifier)
+
+    def queue_transcript(self, owner, identifier, job_id, source, retry=None):
+        from asr import recognition_cache_settings, transcribe_report
+
+        settings = self.transcripts.settings(owner, identifier)
+        active = recognition_cache_settings(profile=settings["profile"], language=settings.get("language"),
+                                            glossary=settings.get("glossary"), audio_index=settings.get("audioTrack"))
+        if active != settings:
+            raise JobError("인식 설정이 바뀌었습니다. 새 전사를 만들어 주세요.", 409)
+
+        if not self.capacity.acquire(blocking=False):
+            raise JobError("대기 중인 작업이 많습니다. 잠시 후 다시 시도해 주세요.", 429)
+        handed_off = False
+        try:
+            if self.transcripts.reserve(owner, identifier, job_id=job_id, retry=retry):
+                self.worker.submit(self.run_transcript, owner, identifier, source, transcribe_report, retry)
+                handed_off = True
+            return self.transcripts.view(owner, identifier)
+        finally:
+            if not handed_off:
+                self.capacity.release()
+
+    def run_transcript(self, owner, identifier, source, recognize, retry):
+        try:
+            self.transcripts.run(owner, identifier, source, recognition=recognize, retry=retry)
+        except (OSError, TranscriptError):
+            logging.exception("Transcript run failed for %s", identifier)
+        finally:
+            self.capacity.release()
+
+    def align_transcript(self, owner, identifier, source, payload):
+        try:
+            from aligner import align_approved_segments
+        except ImportError:
+            raise JobError("이 서버에 선택 구간 시간 정렬이 설정되지 않았습니다.", 503) from None
+        if not os.environ.get("SHORTS_WHISPERX_KOREAN_MODEL"):
+            raise JobError("한국어 시간 정렬 모델이 이 서버에 설정되지 않았습니다.", 503)
+        expected = payload.get("expectedRevision")
+        current = self.transcripts.view(owner, identifier)
+        self.transcripts.verify_source(owner, identifier, source, current["source"]["selectedAudioTrack"], expected)
+        if not self.capacity.acquire(blocking=False):
+            raise JobError("대기 중인 작업이 많습니다. 잠시 후 다시 시도해 주세요.", 429)
+        handed_off = False
+        try:
+            task, segments = self.transcripts.begin_alignment(owner, identifier, expected, payload.get("segmentIds"))
+
+            def execute():
+                try:
+                    try:
+                        result = align_approved_segments(source, segments, source_revision=current["sourceRevision"],
+                                                         transcript_revision=expected, audio_index=current["source"]["selectedAudioTrack"])
+                    except (ImportError, ValueError, OSError, RuntimeError):
+                        result = {"status": "failed", "error": "선택한 문단의 시간을 다시 맞추지 못했습니다."}
+                    self.transcripts.finish_alignment(owner, identifier, task, result)
+                finally:
+                    self.capacity.release()
+
+            self.worker.submit(execute)
+            handed_off = True
+            return self.transcripts.view(owner, identifier)
+        finally:
+            if not handed_off:
+                self.capacity.release()
+
     def submit_approval(self, job_id, payload):
         with self.lock:
             state = self.read(job_id)
@@ -320,6 +488,7 @@ class Jobs:
                                   approved_clips=receipt["clips"], **draft["settings"])
             if isinstance(result.get("source"), dict):
                 result["source"].pop("path", None)
+            result["transcript"] = draft["result"].get("transcript")
             self.update(job_id, **result, reviewed=True, approved_revision=receipt["revision"],
                         status="completed", stage="done", progress=100)
             try:
@@ -333,7 +502,7 @@ class Jobs:
         finally:
             self.capacity.release()
 
-    def render(self, job_id, source, config, *, video_url=None, review=False):
+    def render(self, job_id, source, config, *, video_url=None, review=False, owner=None, transcript_reference=None):
         folder = JOB_ROOT / job_id
         imported = folder / "import"
         retain_source = False
@@ -354,12 +523,18 @@ class Jobs:
                 self.update(job_id, name=title, stage="analyzing", progress=27)
             else:
                 self.update(job_id, status="processing", stage="analyzing", progress=1)
-            if review:
-                result = run_pipeline(source, folder / "files", on_progress=progress, prepare_only=True, **config)
-            else:
-                result = run_pipeline(source, folder / "files", on_progress=progress, **config)
+            resolver = None
+            if owner:
+                def resolver(path, media):
+                    return self.resolve_transcript(owner, job_id, path, media, config, transcript_reference)
+
+            result = run_pipeline(source, folder / "files", on_progress=progress, prepare_only=review,
+                                  transcript_resolver=resolver, **config)
             if isinstance(result.get("source"), dict):
                 result["source"].pop("path", None)
+            if (result.get("transcript") or {}).get("status") == "cancelled":
+                self.update(job_id, **result, status="cancelled", stage="cancelled", progress=100)
+                return
             if review and result["clips"]:
                 if (result.get("source") or {}).get("has_audio"):
                     add_review_waveforms(source, result["clips"])
@@ -369,7 +544,8 @@ class Jobs:
                         add_term_suggestions(source, result, config)
                 write_json(folder / "draft.json", {"revision": secrets.token_hex(16), "result": result,
                            "settings": config, "source_path": str(Path(source).relative_to(folder))})
-                self.update(job_id, warnings=result["warnings"], status="review", stage="review", progress=100)
+                self.update(job_id, warnings=result["warnings"], transcript=result.get("transcript"),
+                            status="review", stage="review", progress=100)
                 retain_source = True
             else:
                 self.update(job_id, **result, status="completed", stage="done", progress=100)
@@ -431,7 +607,17 @@ class Handler(BaseHTTPRequestHandler):
             path = unquote(urlsplit(self.path).path)
             if path == "/api/health":
                 self.reply_json({"status": "ok", "max_upload_bytes": MAX_UPLOAD, "max_clips": 20,
-                                 "korean_quality_model": bool(os.environ.get("SHORTS_WHISPER_KOREAN_QUALITY_MODEL"))})
+                                 "korean_quality_model": bool(os.environ.get("SHORTS_WHISPER_KOREAN_QUALITY_MODEL")),
+                                 "transcriptVersion": 2})
+                return
+            transcript = TRANSCRIPT_PATH.fullmatch(path)
+            if transcript and transcript[2] is None:
+                query = parse_qs(urlsplit(self.path).query)
+                if "windowId" in query:
+                    self.reply_json(self.server.jobs.transcripts.view_window(self.transcript_owner()[0], transcript[1], query["windowId"][0]))
+                    return
+                revision = number(query, "revision", 0, 1, 2**31 - 1, "전사 버전을 확인해 주세요.") if "revision" in query else None
+                self.reply_json(self.server.jobs.transcripts.view(self.transcript_owner()[0], transcript[1], revision))
                 return
             match = JOB_PATH.fullmatch(path)
             if match:
@@ -444,7 +630,7 @@ class Handler(BaseHTTPRequestHandler):
             if not static.is_relative_to(WEB) or not static.is_file():
                 raise JobError("페이지를 찾을 수 없습니다.", 404)
             self.reply_file(static, cache="public, max-age=86400" if static.parent.name == "assets" else "no-cache")
-        except JobError as error:
+        except (JobError, TranscriptError) as error:
             self.reply_json({"error": str(error)}, error.status)
         except (BrokenPipeError, ConnectionResetError):
             self.close_connection = True
@@ -467,7 +653,8 @@ class Handler(BaseHTTPRequestHandler):
                     for cue in clip["cues"]:
                         cue["originalText"] = cue.get("raw_text") or cue.get("originalText") or cue["text"]
                 self.reply_json({"revision": draft["revision"], "clips": clips,
-                                 "warnings": draft["result"]["warnings"], "error": state.get("error")})
+                                 "warnings": draft["result"]["warnings"], "transcript": draft["result"].get("transcript"),
+                                 "error": state.get("error")})
             else:
                 folder = JOB_ROOT / job_id
                 source = (folder / draft["source_path"]).resolve()
@@ -496,9 +683,28 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
                 raise JobError("이 페이지에서 다시 생성해 주세요.", 403)
+            transcript = TRANSCRIPT_PATH.fullmatch(url.path)
+            if url.path == "/api/transcripts" or transcript:
+                self.accept_transcript(transcript)
+                return
             match = JOB_PATH.fullmatch(url.path)
             if match and match[2] == "review":
                 self.accept_review(match[1])
+                return
+            if match and match[2] == "headline":
+                self.authorize_review(match[1])
+                payload = self.json_payload()
+                job = self.server.jobs.read(match[1])
+                draft = self.server.jobs.read_draft(match[1])
+                if not job or job["status"] != "review" or payload.get("revision") != draft["revision"]:
+                    raise JobError("초안이 바뀌었습니다. 검수 화면을 다시 열어 주세요.", 409)
+                incoming = payload.get("clip")
+                original = next((clip for clip in draft["result"]["clips"] if isinstance(incoming, dict)
+                                 and clip["id"] == incoming.get("id")), None)
+                if not original or "headlineState" not in original:
+                    raise JobError("제목을 제안할 쇼츠를 확인해 주세요.", 404)
+                proposal = approved_clips([{**incoming, "reviewed": True, "allow_empty": True}], [original], propose_title=True)[0]
+                self.reply_json(proposal["headlineState"])
                 return
             if url.path not in {"/api/jobs", "/api/jobs/youtube"}:
                 raise JobError("요청한 주소를 찾을 수 없습니다.", 404)
@@ -508,11 +714,17 @@ class Handler(BaseHTTPRequestHandler):
             query["glossary"] = [unquote(self.headers.get("X-Framecut-Glossary", ""))]
             name, extension, config = parse_settings(query)
             review = config["captions"] and choices(query, "review", "false", {"true", "false"}) == "true"
+            transcript_reference = None
+            if "transcript_id" in query or "transcript_revision" in query:
+                identifier = query.get("transcript_id", [""])[0]
+                revision = number(query, "transcript_revision", 0, 1, 2**31 - 1, "전사 버전을 확인해 주세요.")
+                self.server.jobs.transcripts.view(self.transcript_owner()[0], identifier, revision)
+                transcript_reference = (identifier, revision)
             if url.path == "/api/jobs/youtube":
-                self.accept_youtube(config, review=review)
+                self.accept_youtube(config, review=review, transcript_reference=transcript_reference)
             else:
-                self.accept_upload(name, extension, config, review=review)
-        except JobError as error:
+                self.accept_upload(name, extension, config, review=review, transcript_reference=transcript_reference)
+        except (JobError, TranscriptError) as error:
             self.reply_json({"error": str(error)}, error.status)
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
@@ -525,6 +737,90 @@ class Handler(BaseHTTPRequestHandler):
             return int(self.headers.get("Content-Length", "0"))
         except ValueError as error:
             raise JobError("파일 크기를 확인할 수 없습니다.", 411) from error
+
+    def transcript_owner(self, create=False):
+        try:
+            token = SimpleCookie(self.headers.get("Cookie", ""))["framecut-transcripts"].value
+        except (KeyError, CookieError):
+            token = ""
+        cookie = None
+        if not re.fullmatch(r"[a-f0-9]{64}", token):
+            if not create:
+                return None, None
+            token = secrets.token_hex(32)
+            cookie = f"framecut-transcripts={token}; Path=/api/; HttpOnly; SameSite=Strict; Max-Age=2592000"
+        return hashlib.sha256(token.encode("ascii")).hexdigest(), cookie
+
+    def json_payload(self):
+        size = self.content_length()
+        if not 1 <= size <= 1024 * 1024:
+            raise JobError("요청 형식이나 크기를 확인해 주세요.", 413)
+        try:
+            payload = json.loads(self.rfile.read(size))
+        except (ValueError, RecursionError) as error:
+            raise JobError("요청 형식을 확인해 주세요.") from error
+        if not isinstance(payload, dict):
+            raise JobError("요청 형식을 확인해 주세요.")
+        return payload
+
+    def do_PATCH(self):
+        self.close_connection = True
+        try:
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                raise JobError("이 페이지에서 다시 시도해 주세요.", 403)
+            transcript = TRANSCRIPT_PATH.fullmatch(urlsplit(self.path).path)
+            if not transcript or transcript[2]:
+                raise JobError("요청한 주소를 찾을 수 없습니다.", 404)
+            payload = self.json_payload()
+            result = self.server.jobs.transcripts.patch(self.transcript_owner()[0], transcript[1],
+                                                        payload.get("expectedRevision"), payload.get("edits"))
+            self.reply_json(result)
+        except (JobError, TranscriptError) as error:
+            self.reply_json({"error": str(error)}, error.status)
+
+    def accept_transcript(self, match):
+        owner = self.transcript_owner()[0]
+        jobs = self.server.jobs
+        if not owner:
+            raise JobError("원본을 올린 브라우저에서 다시 시도해 주세요.", 403)
+        if match and match[2] == "cancel":
+            self.reply_json(jobs.transcripts.cancel(owner, match[1]))
+            return
+        if match and match[2] not in {"retry", "align"}:
+            raise JobError("요청한 주소를 찾을 수 없습니다.", 404)
+        payload = self.json_payload()
+        if match:
+            job_id = payload.get("sourceJobId") or jobs.transcripts.source_job(owner, match[1])
+            source = jobs.transcript_source(owner, job_id)
+            if match[2] == "align":
+                self.reply_json(jobs.align_transcript(owner, match[1], source, payload), 202)
+                return
+            current = jobs.transcripts.view(owner, match[1])
+            if current["transcriptRevision"]:
+                jobs.transcripts.verify_source(owner, match[1], source, current["source"]["selectedAudioTrack"],
+                                                current["transcriptRevision"])
+            elif source_fingerprint(source) != current["sourceFingerprint"]:
+                raise JobError("전사를 만든 원본을 다시 올려 주세요.", 409)
+            retry = payload.get("windowIds")
+            self.reply_json(jobs.queue_transcript(owner, match[1], job_id, source, retry), 202)
+            return
+        job_id = payload.get("sourceJobId") or payload.get("sourceId")
+        source = jobs.transcript_source(owner, job_id)
+        profile, language, glossary = payload.get("profile", "standard"), payload.get("language", "auto"), payload.get("glossary", "")
+        if profile not in ("standard", "quality") or language not in ("auto", "ko", "en", "ja", "zh"):
+            raise JobError("인식 품질과 언어 설정을 확인해 주세요.")
+        if isinstance(glossary, list) and all(isinstance(item, str) for item in glossary):
+            glossary = ", ".join(glossary)
+        if not isinstance(glossary, str) or len(glossary) > 700:
+            raise JobError("확인할 이름이나 용어는 700자 이내로 입력해 주세요.")
+        from pipeline import probe_media
+
+        media = probe_media(source)
+        if not media["has_audio"]:
+            raise JobError("원본에 음성 트랙이 없습니다.", 422)
+        config = {"asr_profile": profile, "language": None if language == "auto" else language, "glossary": glossary}
+        started = jobs.begin_transcript(owner, job_id, source, media, config)
+        self.reply_json(jobs.queue_transcript(owner, started["id"], job_id, source), 202)
 
     def finish_empty_job(self, name, config, source_type):
         job_id = uuid.uuid4().hex
@@ -562,7 +858,7 @@ class Handler(BaseHTTPRequestHandler):
             raise JobError("검수한 자막 형식을 확인해 주세요.") from error
         self.reply_json(self.server.jobs.submit_approval(job_id, payload), 202)
 
-    def accept_youtube(self, config, *, review=False):
+    def accept_youtube(self, config, *, review=False, transcript_reference=None):
         if config["count"] == 0:
             self.finish_empty_job("YouTube 영상", config, "youtube")
             return
@@ -587,18 +883,21 @@ class Handler(BaseHTTPRequestHandler):
         try:
             folder.mkdir(mode=0o700)
             cookie = self.review_cookie(folder) if review else None
+            owner, workspace_cookie = self.transcript_owner(create=True)
+            (folder / "transcript.owner").write_text(owner, encoding="ascii")
             state = jobs.update(
                 job_id, name="YouTube 영상", source_type="youtube", source_url=video_url, **selection_settings(config),
                 status="queued", stage="queued", progress=0,
             )
-            jobs.worker.submit(jobs.render, job_id, None, config, video_url=video_url, review=review)
+            jobs.worker.submit(jobs.render, job_id, None, config, video_url=video_url, review=review,
+                               owner=owner, transcript_reference=transcript_reference)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             jobs.capacity.release()
             raise
-        self.reply_json(state, 202, cookie=cookie)
+        self.reply_json(state, 202, cookie=(cookie, workspace_cookie))
 
-    def accept_upload(self, name, extension, config, *, review=False):
+    def accept_upload(self, name, extension, config, *, review=False, transcript_reference=None):
         jobs = self.server.jobs
         if config["count"] == 0:
             self.finish_empty_job(name, config, "file")
@@ -619,6 +918,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise JobError("지원하는 영상 파일인지 확인해 주세요.", 415)
             folder.mkdir(mode=0o700)
             cookie = self.review_cookie(folder) if review else None
+            owner, workspace_cookie = self.transcript_owner(create=True)
+            (folder / "transcript.owner").write_text(owner, encoding="ascii")
             with source.open("wb") as output:
                 output.write(header)
                 remaining = size - len(header)
@@ -630,12 +931,13 @@ class Handler(BaseHTTPRequestHandler):
                     remaining -= len(data)
             state = jobs.update(job_id, name=name, source_type="file", **selection_settings(config),
                                 status="queued", stage="queued", progress=0)
-            jobs.worker.submit(jobs.render, job_id, source, config, review=review)
+            jobs.worker.submit(jobs.render, job_id, source, config, review=review,
+                               owner=owner, transcript_reference=transcript_reference)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             jobs.capacity.release()
             raise
-        self.reply_json(state, 202, cookie=cookie)
+        self.reply_json(state, 202, cookie=(cookie, workspace_cookie))
 
     def reply_json(self, payload, status=200, *, cookie=None):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -644,8 +946,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if cookie:
-            self.send_header("Set-Cookie", cookie)
+        for value in cookie if isinstance(cookie, tuple) else (cookie,):
+            if value:
+                self.send_header("Set-Cookie", value)
         if self.close_connection:
             self.send_header("Connection", "close")
         self.end_headers()

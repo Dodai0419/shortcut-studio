@@ -38,6 +38,15 @@ Codex Cloud에서 접속하는 경우 공유 브라우저에서 실행 중인 �
 - 한국어 음성이 인식되면 MP4에 시각 스타일을 합성하고 별도 SRT를 저장합니다. 음성이 없거나 모델을 불러올 수 없는 경우 장면과 음량을 기준으로 결과를 생성하며 화면에 자막 상태를 표시합니다.
 - 출력 영상은 기본 1080×1920 H.264 MP4입니다. 완료된 결과는 실행 폴더의 `.jobs`에 남고 처리된 원본 업로드는 삭제합니다. `SHORTS_JOB_DIR`로 작업 디렉터리를 지정할 수 있습니다.
 
+## 전사 재사용과 선택 구간 시간 정렬
+
+- 기본 음성 인식은 CPU INT8입니다. 서버를 실행하는 환경의 `SHORTS_WHISPER_DEVICE=cuda`, `SHORTS_WHISPER_COMPUTE_TYPE=float16` 또는 `int8_float16`으로 CUDA를 요청할 수 있습니다. 실행 장치가 지원되지 않으면 같은 모델을 CPU에서 시도하며 전사 상태에 실제 장치와 사유를 기록합니다.
+- 같은 브라우저에서 같은 원본·오디오 트랙·인식 설정으로 편집하면 서버의 `.jobs/.transcripts`에서 전사를 가져옵니다. 키는 원본 전체 바이트, 모델·언어·용어·실행 설정을 검증합니다. 전사 내용과 작업 기록은 서버 실행 폴더에 보관됩니다. 보관 중인 전사는 같은 원본을 올린 브라우저의 쿠키로 인증합니다.
+- `/api/jobs` 응답의 `transcript.id`로 `GET /api/transcripts/{id}`에서 원본 기준 전사와 완료·실패 창을 조회합니다. 원본이 연결된 작업 ID를 `sourceJobId`로 보내 `POST /api/transcripts`에서 새 설정으로 인식할 수 있습니다. `POST /api/transcripts/{id}/retry`는 실패한 `windowIds`만 보낼 수 있고, `/cancel`은 완료 창을 보존한 채 남은 인식을 중단합니다. 서버가 처리 중이던 창은 재시작 후 중단으로 표시됩니다.
+- 전사 문구 수정은 `PATCH /api/transcripts/{id}`에 `expectedRevision`과 `edits`를 보냅니다. 각 edit는 `segmentId`, `text`를 사용합니다. 문구 유지 승인에는 `reviewStatus: "approved"`를 보내며 승인만으로 문구 리비전을 올리지 않습니다. `/api/jobs`에 `transcript_id`와 `transcript_revision`을 지정하면 재업로드한 원본·트랙을 검사해 그 전사 버전을 사용합니다.
+- 제목은 자동 제안, 직접 입력, 표시 안 함 중 선택할 수 있습니다. 자막이 바뀌면 기존 자동 제목을 확인한 뒤 현재 자막으로 다시 제안하거나 직접 정합니다. 승인한 제목과 자막을 MP4로 만들고, SRT에는 승인 자막만 들어갑니다.
+- `POST /api/transcripts/{id}/align`은 별도 설치 기능입니다. 같은 원본이 연결된 상태에서 `expectedRevision`, 승인한 `segmentIds`를 보냅니다. [WhisperX 고정 소스](https://github.com/m-bain/whisperX/tree/8d8e43bf3698dd1df4b011c0f1a8dd1d468ae365), [한국어 고정 모델 스냅숏](https://huggingface.co/kresnik/wav2vec2-large-xlsr-korean/tree/629c9a3501c10ba128bf3fa1eebb12af3be03f61), NLTK Punkt가 준비된 경우에만 실행합니다. `SHORTS_WHISPERX_KOREAN_MODEL`에 검증된 로컬 모델 디렉터리를 지정합니다. 이 정렬은 승인 문구와 기존 자막 구간을 유지하며 원음으로 확인된 단어 시각을 별도로 갱신합니다.
+
 ## 오픈소스와 디자인 출처
 
 초기 조사에서 다음 저장소를 얕은 복제로 내려받아 기능을 검토했습니다.

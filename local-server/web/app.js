@@ -105,13 +105,17 @@ const view = Object.fromEntries([
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
   "audio-language", "caption-reset", "caption-fit-status", "video-headline", "form-error", "generate", "generate-label",
+  "video-headline-mode",
   "asr-profile", "caption-glossary", "select-korean-model",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
+  "cancel-transcript",
   "results-count", "results-description", "download-all", "result-notice", "result-empty",
   "result-empty-text", "result-list", "guide", "guide-open",
   "caption-review", "review-title", "review-clip", "review-video", "review-time", "review-seek", "review-preview", "review-waveform",
   "review-rate",
   "review-headline", "review-import", "review-export", "review-cues", "review-add", "review-approved",
+  "review-headline-regenerate", "review-headline-hide", "review-headline-evidence", "review-headline-status",
+  "review-transcript", "review-transcript-retry", "review-transcript-status",
   "review-approval-label", "review-status", "review-error", "review-render",
 ].map((id) => [id, byId(id)]));
 const durationInputs = [view["duration-min"], view["duration-max"]];
@@ -127,6 +131,7 @@ const state = {
   sampleController: null,
   accent: presets[0].accent,
   busy: false,
+  transcriptTask: null,
   review: null,
   koreanQualityModel: false,
 };
@@ -201,13 +206,18 @@ function updateFormats() {
     const size = selected ? view["caption-size"].value : "medium";
     const highlight = !selected || view["caption-highlight"].checked;
     const poster = button.querySelector(".poster");
+    const hideTitle = selected && view["video-headline-mode"].value === "disabled";
+    const title = poster.querySelector(".poster-headline");
+    if (title) title.hidden = hideTitle;
     poster.style.setProperty("--poster-accent", accent);
     poster.style.setProperty("--caption-highlight", highlight ? accent : "currentColor");
-    const mediaHeight = preset.full ? previewHeight : Math.min(preset.height, previewWidth / aspect);
+    const top = preset.full || !hideTitle ? preset.top : preset.top - 120;
+    const boxHeight = preset.height + preset.top - top;
+    const mediaHeight = preset.full ? previewHeight : Math.min(boxHeight, previewWidth / aspect);
     const mediaSide = preset.full ? 0 : Math.max(0, previewWidth - mediaHeight * aspect) / 2;
-    const autoY = preset.full ? 1240 : Math.round(Math.min(1330, preset.top + mediaHeight + 56));
-    poster.style.setProperty("--media-top", `${100 * preset.top / previewHeight}%`);
-    poster.style.setProperty("--media-bottom", `${100 * (previewHeight - preset.top - mediaHeight) / previewHeight}%`);
+    const autoY = preset.full ? 1240 : Math.round(Math.min(1330, top + mediaHeight + 56));
+    poster.style.setProperty("--media-top", `${100 * top / previewHeight}%`);
+    poster.style.setProperty("--media-bottom", `${100 * (previewHeight - top - mediaHeight) / previewHeight}%`);
     poster.style.setProperty("--media-side", `${100 * mediaSide / previewWidth}%`);
     poster.style.setProperty("--panel-bottom", `${100 * (previewHeight - preset.top - preset.height) / previewHeight}%`);
     poster.style.setProperty("--caption-y", `${100 * (captionHeights[position] || autoY) / previewHeight}%`);
@@ -588,6 +598,7 @@ function setBusy(busy) {
 function progress(stage, percent) {
   const value = Math.max(0, Math.min(100, Math.round(percent || 0)));
   const label = stages[stage] || "쇼츠 편집 중";
+  view["cancel-transcript"].hidden = !state.transcriptTask || !["transcribe", "transcribing"].includes(stage);
   view["progress-box"].hidden = false;
   if (view["progress-stage"].textContent !== label) view["progress-stage"].textContent = label;
   if (view["progress-bar"].value !== value) {
@@ -686,11 +697,42 @@ function updateKoreanModelChoice() {
   view["select-korean-model"].hidden = !state.koreanQualityModel || (korean && view["asr-profile"].value === "quality");
 }
 
-function reviewPayload() {
-  return { revision: state.review.revision, clips: state.review.clips.map(({ id, title, cues, reviewed }) => ({
-    id, title, reviewed, allow_empty: reviewed && cues.length === 0,
+function reviewClipPayload(clip) {
+  const { id, title, cues, reviewed, headlineState, headlineRefresh, headlineCueKey } = clip;
+  return { id, title, reviewed, allow_empty: reviewed && cues.length === 0,
     cues: cues.map(({ id, start, end, text }) => ({ id, start, end, text })),
-  })) };
+    ...(headlineState ? {headlineMode:headlineState.mode, headlineState, headlineRefresh, headlineCueKey} : {}),
+  };
+}
+
+function reviewPayload() {
+  return { revision: state.review.revision, clips: state.review.clips.map(reviewClipPayload) };
+}
+
+function cueKey(clip) {
+  return JSON.stringify(clip.cues.map(({id,start,end,text}) => [id,start.toFixed(3),end.toFixed(3),text.trim().replace(/\s+/gu," ")]));
+}
+
+function headlineIsStale(clip) {
+  return clip.headlineState?.mode === "automatic" && clip.headlineCueKey !== cueKey(clip);
+}
+
+function updateReviewHeadline(clip) {
+  const headline = clip.headlineState;
+  const stale = headlineIsStale(clip);
+  const evidence = headline?.evidence;
+  const reasons = {"no-audio":"음성 트랙이 없어 자동 제목을 만들지 못했어요.", "asr-unavailable":"음성 인식을 실행하지 못했어요.",
+    "no-speech":"제목에 쓸 대사를 찾지 못했어요.", "no-substantive-candidate":"핵심 내용을 담은 제목을 찾지 못했어요.",
+    "too-long":"의미를 지키며 두 줄에 담을 제목을 찾지 못했어요.", "semantic-risk":"정정이나 조건이 있어 자동 제목을 보류했어요.",
+    "source-boundary-cut":"제목 근거가 클립 경계에서 잘렸어요.", "user-cleared":"제목을 표시하지 않아요.",
+    "disabled-by-user":"제목을 표시하지 않아요."};
+  view["review-headline-status"].textContent = stale ? "자막이 바뀌었어요. 제목을 다시 제안하거나 직접 정해 주세요."
+    : reasons[headline?.reasonCode] || (evidence ? `근거 · 원본 ${formatTime(evidence.sourceStart)}–${formatTime(evidence.sourceEnd)} · ${evidence.text}`
+      : headline?.mode === "manual" ? "직접 입력한 제목" : "");
+  view["review-headline-evidence"].hidden = !evidence || stale;
+  view["review-headline-regenerate"].hidden = !headline;
+  view["review-headline-regenerate"].disabled = !reviewClipIsValid(clip) || state.busy;
+  view["review-headline-hide"].hidden = !headline;
 }
 
 function saveReview() {
@@ -715,13 +757,14 @@ function reviewClipIsValid(clip) {
 function updateReview() {
   const clip = currentReviewClip();
   if (!clip) return;
-  const approvedCount = state.review.clips.filter((item) => item.reviewed && reviewClipIsValid(item)).length;
+  const approvedCount = state.review.clips.filter((item) => item.reviewed && reviewClipIsValid(item) && !headlineIsStale(item)).length;
   const saved = saveReview();
   view["review-approved"].checked = clip.reviewed;
-  view["review-approved"].disabled = !reviewClipIsValid(clip);
+  view["review-approved"].disabled = !reviewClipIsValid(clip) || headlineIsStale(clip);
   view["review-approval-label"].textContent = clip.cues.length ? "이 쇼츠의 자막을 확인했어요" : "이 쇼츠를 자막 없이 내보낼게요";
   view["review-render"].disabled = approvedCount !== state.review.clips.length || state.busy;
   view["review-status"].textContent = `${approvedCount}/${state.review.clips.length}개 검수 완료${saved ? " · 이 탭에 임시 저장됨" : ""}`;
+  updateReviewHeadline(clip);
 }
 
 function editReviewClip(clip) {
@@ -889,7 +932,7 @@ function selectReviewClip() {
   state.review.stop = null;
   if (video.readyState) video.currentTime = clip.start;
   view["review-seek"].max = (clip.end - clip.start).toFixed(3);
-  view["review-headline"].value = clip.title;
+  view["review-headline"].value = clip.headlineState?.text ?? clip.title;
   renderReviewCues(clip);
   reviewError(reviewClipIsValid(clip) ? "" : "이 쇼츠의 자막 시간을 확인해 주세요.");
   showReviewTime();
@@ -911,7 +954,14 @@ async function showReview(job) {
   const draft = await response.json().catch(() => null);
   if (!response.ok || !draft?.clips?.length) throw new Error(draft?.error || "자막 초안을 열지 못했어요.");
   closeReview();
-  state.review = { id: job.id, revision: draft.revision, clips: draft.clips, stop: null, sourceUrl: job.source_url };
+  state.review = { id: job.id, revision: draft.revision, clips: draft.clips, stop: null, sourceUrl: job.source_url,
+    transcript:draft.transcript };
+  for (const clip of draft.clips) {
+    if (clip.headlineState) {
+      clip.title = clip.headlineState.text;
+      clip.headlineCueKey = cueKey(clip);
+    }
+  }
   try {
     const saved = JSON.parse(sessionStorage.getItem(`shortcut.review.${job.id}`));
     if (saved?.revision === draft.revision) {
@@ -920,6 +970,11 @@ async function showReview(job) {
         if (edits?.id !== clip.id) continue;
         clip.title = edits.title;
         clip.reviewed = edits.reviewed;
+        if (clip.headlineState && edits.headlineState) {
+          clip.headlineState = edits.headlineState;
+          clip.headlineRefresh = edits.headlineRefresh;
+          clip.headlineCueKey = edits.headlineCueKey ?? clip.headlineCueKey;
+        }
         const byId = new Map(clip.cues.map((cue) => [cue.id, cue]));
         clip.cues = edits.cues.map((cue) => ({ ...byId.get(cue.id), ...cue }));
       }
@@ -936,6 +991,13 @@ async function showReview(job) {
   view["result-notice"].textContent = draft.warnings.join("\n");
   view["result-notice"].hidden = !draft.warnings.length;
   view["review-video"].src = reviewUrl(job.id, "source");
+  const partial = ["partial", "interrupted", "cancelled", "failed"].includes(draft.transcript?.status);
+  view["review-transcript"].hidden = !draft.transcript;
+  view["review-transcript-retry"].hidden = !partial;
+  view["review-transcript-retry"].disabled = false;
+  const models = (draft.transcript?.models || []).map(parts => parts.filter(Boolean).join(" · ")).filter(Boolean);
+  view["review-transcript-status"].textContent = draft.transcript
+    ? [`전사 ${draft.transcript.completedWindows || 0}/${draft.transcript.totalWindows || 0}구간 완료`, ...models].join(" · ") : "";
   selectReviewClip();
   if (draft.error) reviewError(draft.error);
   progress("review", 100);
@@ -1080,6 +1142,7 @@ async function followJob(initial) {
   let job = initial;
   let failures = 0;
   while (true) {
+    state.transcriptTask = job.transcript?.id || null;
     if (statusOf(job) === "review") {
       await showReview(job);
       return;
@@ -1087,6 +1150,12 @@ async function followJob(initial) {
     if (["completed", "succeeded", "done"].includes(statusOf(job))) {
       recordYoutubeAspect(job.source_url, job.source?.display_aspect);
       try { sessionStorage.removeItem(`shortcut.review.${job.id}`); } catch { /* Ignore unavailable storage. */ }
+      progress("done", 100);
+      showResults(job);
+      return;
+    }
+    if (statusOf(job) === "cancelled") {
+      state.transcriptTask = null;
       progress("done", 100);
       showResults(job);
       return;
@@ -1152,6 +1221,7 @@ async function submitJob(event) {
     captions: view.captions.checked,
     review: view.captions.checked,
     headline: view["video-headline"].value.trim(),
+    headline_mode: view["video-headline-mode"].value,
     accent: state.accent,
     caption_position: view["caption-position"].value,
     caption_font: view["caption-font"].value,
@@ -1298,9 +1368,102 @@ view["review-headline"].addEventListener("input", () => {
   const clip = currentReviewClip();
   if (clip) {
     clip.title = view["review-headline"].value;
+    if (clip.headlineState) {
+      clip.headlineState = {...clip.headlineState, mode:clip.title.trim() ? "manual" : "none", text:clip.title,
+        reasonCode:clip.title.trim() ? null : "user-cleared", evidence:null};
+      clip.headlineRefresh = null;
+    }
     const option = view["review-clip"].selectedOptions[0];
     option.textContent = `${Number(option.value) + 1}. ${clip.title || "쇼츠"}`;
     editReviewClip(clip);
+  }
+});
+view["video-headline"].addEventListener("input", () => {
+  if (view["video-headline"].value.trim()) view["video-headline-mode"].value = "manual";
+  updateFormats();
+});
+view["video-headline-mode"].addEventListener("change", updateFormats);
+view["cancel-transcript"].addEventListener("click", async () => {
+  const id = state.transcriptTask;
+  if (!id) return;
+  view["cancel-transcript"].disabled = true;
+  try {
+    const response = await fetch(`/api/transcripts/${encodeURIComponent(id)}/cancel`,{method:"POST"});
+    if (!response.ok) throw new Error("음성 인식 중단 요청을 처리하지 못했어요.");
+    view["progress-stage"].textContent = "남은 음성 인식 중단 요청됨";
+  } catch (error) {
+    setError(error.message);
+  } finally {
+    view["cancel-transcript"].disabled = false;
+  }
+});
+view["review-headline-hide"].addEventListener("click", () => {
+  view["review-headline"].value = "";
+  view["review-headline"].dispatchEvent(new Event("input"));
+});
+view["review-headline-evidence"].addEventListener("click", () => {
+  const clip = currentReviewClip();
+  const evidence = clip?.headlineState?.evidence;
+  if (evidence && !headlineIsStale(clip)) listenReviewRange(clip,evidence.sourceStart,evidence.sourceEnd);
+});
+view["review-headline-regenerate"].addEventListener("click", async () => {
+  const review = state.review;
+  const clip = currentReviewClip();
+  if (!review || !clip || !reviewClipIsValid(clip)) return;
+  const key = cueKey(clip);
+  const previousTitle = clip.title;
+  view["review-headline-regenerate"].disabled = true;
+  try {
+    const response = await fetch(reviewUrl(review.id,"headline"),{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({revision:review.revision,clip:reviewClipPayload(clip)})});
+    const proposal = await response.json();
+    if (review !== state.review || clip !== currentReviewClip() || key !== cueKey(clip) || previousTitle !== clip.title) return;
+    if (!response.ok) throw new Error(proposal.error || "제목을 제안하지 못했어요.");
+    clip.headlineState = proposal;
+    clip.headlineRefresh = proposal.signature;
+    clip.headlineCueKey = key;
+    clip.title = proposal.text;
+    view["review-headline"].value = proposal.text;
+    view["review-clip"].selectedOptions[0].textContent = `${Number(view["review-clip"].value) + 1}. ${clip.title || clip.displayName || "쇼츠"}`;
+    editReviewClip(clip);
+  } catch (error) {
+    if (review === state.review) reviewError(error.message);
+  } finally {
+    if (review === state.review && currentReviewClip()) updateReviewHeadline(currentReviewClip());
+  }
+});
+view["review-transcript-retry"].addEventListener("click", async () => {
+  const review = state.review;
+  if (!review?.transcript?.id) return;
+  const path = `/api/transcripts/${encodeURIComponent(review.transcript.id)}`;
+  view["review-transcript-retry"].disabled = true;
+  try {
+    const initial = await fetch(path,{cache:"no-store"});
+    if (!initial.ok) throw new Error("전사 상태를 읽지 못했어요.");
+    const task = await initial.json();
+    const response = await fetch(`${path}/retry`,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({sourceJobId:review.id,...(task.retryableWindowIds?.length ? {windowIds:task.retryableWindowIds} : {})})});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "다시 인식하지 못했어요.");
+    let status = result;
+    while (review === state.review && ["queued","running"].includes(status.status)) {
+      const completed = status.windows?.filter(window => ["succeeded","no-speech"].includes(window.status)).length ?? 0;
+      view["review-transcript-status"].textContent = `다시 인식 중 · ${completed}구간 완료`;
+      await new Promise(resolve => setTimeout(resolve, 1100));
+      const check = await fetch(path,{cache:"no-store"});
+      if (!check.ok) throw new Error("전사 상태를 확인하지 못했어요.");
+      status = await check.json();
+    }
+    if (review === state.review) {
+      view["review-transcript-retry"].hidden = status.status === "succeeded";
+      view["review-transcript-status"].textContent = status.status === "succeeded"
+        ? "다시 인식이 끝났어요. 현재 검토본을 열어 둔 채 같은 원본으로 새 초안을 만들 수 있어요."
+        : "다시 인식을 마치지 못한 구간이 있어요. 현재 검토본은 유지됩니다.";
+    }
+  } catch (error) {
+    if (review === state.review) view["review-transcript-status"].textContent = error.message;
+  } finally {
+    if (review === state.review) view["review-transcript-retry"].disabled = false;
   }
 });
 view["review-approved"].addEventListener("change", () => {
