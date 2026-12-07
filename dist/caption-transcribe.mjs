@@ -1,200 +1,235 @@
-const SAMPLE_RATE = 16_000;
-const IDLE_TIMEOUT = 180_000;
-const GPU_DECODE_IDLE_TIMEOUT = 45_000;
+import {ASR_RUNTIME_VERSION,ASR_SAMPLE_RATE as SAMPLE_RATE,resolveAsrPlan} from "./asr-profiles.mjs";
+import {AsrWindowError,asyncDeadline,runAsrJob} from "./asr-job-controller.mjs";
+import {normalizeGlossary} from "./asr-glossary.mjs";
+import {inspectAudioWindow} from "./asr-audio.mjs";
+import {VAD_VERSION} from "./vad-policy.mjs";
+
 const GPU_WORKER_AUDIO_LIMIT = 105 * SAMPLE_RATE;
 const RECHECK_AUDIO_LIMIT = 12 * SAMPLE_RATE;
-const MODEL_ERROR = "음성 인식 모델을 불러오거나 실행할 수 없습니다. 인터넷 연결과 브라우저를 확인해 주세요.";
-const VAD_ERROR = "음성 구간 감지 모델을 사용할 수 없어 자막을 만들 수 없습니다. 인터넷 연결과 브라우저를 확인해 주세요.";
-const WEBGPU_FALLBACK = "그래픽 가속을 사용할 수 없어 Whisper Base를 CPU에서 계속 실행합니다.";
-const PRECISE_DOWNGRADE = "Whisper Small을 실행할 수 없어 표준 인식 모델(Whisper Base)로 전환했습니다.";
-const DOWNGRADE = "Whisper Base를 실행할 수 없어 빠른 인식 모델(Whisper Tiny)로 전환했습니다. 일부 한국어 표현의 인식 정확도가 낮아질 수 있습니다.";
-
-class SpeechError extends Error {
-  constructor(code, cause) {
-    super(code === "vad-unavailable" ? VAD_ERROR : MODEL_ERROR, {cause});
-    this.code = code;
-  }
-}
+const DEADLINES = {source:120_000,starting:90_000,"detecting-speech":120_000,
+  "loading-model":120_000,"initializing-model":180_000,encoding:150_000,
+  transcribing:150_000,"gpu-transcribing":70_000,postprocessing:60_000,attempt:900_000,job:3_600_000};
+let jobSequence = 0;
+export const ASR_EXECUTION_REVISION = "asr-window-v2-3.7.2-silero-r2";
 
 function prepareAudio(input) {
   if (input == null) return new Float32Array();
   const pcm = input instanceof Float32Array ? input : input.pcm;
   const sampleRate = input.sampleRate ?? SAMPLE_RATE;
-  if (!(pcm instanceof Float32Array) || !Number.isFinite(sampleRate) || sampleRate <= 0) {
-    throw new TypeError("음성 인식에는 샘플 레이트가 있는 단일 채널 PCM이 필요합니다.");
+  if (!(pcm instanceof Float32Array) || !Number.isFinite(sampleRate) || sampleRate <= 0 || pcm.some(value => !Number.isFinite(value))) {
+    throw new AsrWindowError("source-audio-unreadable",{stage:"source",retryable:false});
   }
-  if (sampleRate === SAMPLE_RATE) return pcm.slice();
+  if (sampleRate === SAMPLE_RATE) return pcm;
   const ratio = sampleRate / SAMPLE_RATE;
   const samples = new Float32Array(Math.floor(pcm.length / ratio));
-  for (let i = 0; i < samples.length; i += 1) {
-    const position = i * ratio;
-    const index = Math.floor(position);
-    const mix = position - index;
-    samples[i] = pcm[index] + ((pcm[index + 1] ?? pcm[index]) - pcm[index]) * mix;
+  for (let index = 0; index < samples.length; index++) {
+    const position = index * ratio;
+    const left = Math.floor(position);
+    samples[index] = pcm[left] + ((pcm[left + 1] ?? pcm[left]) - pcm[left]) * (position - left);
   }
   return samples;
 }
 
-function abortReason(signal) {
-  return signal?.reason ?? new DOMException("음성 인식이 취소됐습니다.", "AbortError");
+function defaultWorker() {
+  return new Worker(new URL("./caption-worker.mjs",import.meta.url),{type:"module"});
 }
 
-function readClip(worker, pcm, {language, profile, backend, glossary, signal, onProgress}) {
-  return new Promise((resolve, reject) => {
-    let timeout;
-    let stage;
-    let attemptedBackend;
-    function finish(handler, value) {
-      clearTimeout(timeout);
-      worker.removeEventListener("message", message);
-      worker.removeEventListener("error", failure);
-      signal?.removeEventListener("abort", abort);
+function readAttempt(worker,pcm,request,{signal,deadlines,notify}) {
+  return new Promise((resolve,reject) => {
+    let stage = "starting", actualBackend = request.backend, progress = -Infinity, idle, ceiling;
+    let settled = false;
+    function finish(handler,value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(idle);
+      clearTimeout(ceiling);
+      worker.removeEventListener("message",message);
+      worker.removeEventListener("error",failure);
+      signal?.removeEventListener("abort",abort);
       handler(value);
     }
-    function setDeadline() {
-      clearTimeout(timeout);
-      const limit = attemptedBackend === "webgpu" && stage === "transcribing" ? GPU_DECODE_IDLE_TIMEOUT : IDLE_TIMEOUT;
-      timeout = setTimeout(() => {
-        finish(reject, new SpeechError(interruptionCode(), "Voice processing stopped reporting progress."));
-      }, limit);
+    function stopError() {
+      if (stage === "detecting-speech") return new AsrWindowError("vad-unavailable",{stage,shared:true});
+      if (stage === "loading-model") return new AsrWindowError("asr-download-timeout",{stage,shared:true});
+      if (actualBackend === "webgpu") return new AsrWindowError("webgpu-unavailable",{stage});
+      return new AsrWindowError("decode-timeout",{stage});
     }
-    function interruptionCode() {
-      if (stage === "detecting-speech") return "vad-unavailable";
-      return attemptedBackend === "webgpu" ? "webgpu-unavailable" : "asr-unavailable";
+    function refresh() {
+      clearTimeout(idle);
+      const phase = stage === "transcribing" && actualBackend === "webgpu" ? "gpu-transcribing" : stage;
+      idle = setTimeout(() => finish(reject,stopError()),deadlines[phase] ?? deadlines.starting);
     }
     function message({data}) {
-      if (data.type === "result") finish(resolve, data.cues ?? data.candidate);
-      if (data.type === "failed") finish(reject, new SpeechError(data.code, data.detail));
-      if (data.type === "progress") {
+      if (!data || data.jobId !== request.jobId || data.windowId !== request.windowId || data.attemptId !== request.attemptId) return;
+      if (data.type === "result") finish(resolve,data);
+      if (data.type === "failed") finish(reject,new AsrWindowError(data.code,{stage:data.stage ?? stage,shared:data.shared,provenance:data.provenance}));
+      if (data.type !== "progress") return;
+      const step = data.loaded ?? data.work ?? data.progress;
+      actualBackend = data.backend ?? actualBackend;
+      if (data.stage !== stage || (Number.isFinite(step) && step > progress)) {
+        progress = Number.isFinite(step) ? step : -Infinity;
         stage = data.stage;
-        attemptedBackend = data.backend ?? attemptedBackend;
-        setDeadline();
-        onProgress(data);
+        refresh();
       }
+      notify(data);
     }
     function failure(event) {
-      event.preventDefault();
-      finish(reject, new SpeechError(interruptionCode(), event.message));
+      event.preventDefault?.();
+      finish(reject,new AsrWindowError(actualBackend === "webgpu" ? "webgpu-unavailable" : "asr-unavailable",{stage,shared:stage === "starting"}));
     }
-    function abort() {
-      finish(reject, abortReason(signal));
-    }
-    if (signal?.aborted) {
-      abort();
-      return;
-    }
-    worker.addEventListener("message", message);
-    worker.addEventListener("error", failure);
-    signal?.addEventListener("abort", abort, {once: true});
-    setDeadline();
-    try {
-      worker.postMessage({type: "transcribe", pcm, language, profile, backend, glossary}, [pcm.buffer]);
-    } catch (error) {
-      finish(reject, new SpeechError("asr-unavailable", error));
-    }
+    function abort() { finish(reject,signal.reason ?? new DOMException("음성 인식이 취소됐습니다.","AbortError")); }
+    if (signal?.aborted) { abort(); return; }
+    worker.addEventListener("message",message);
+    worker.addEventListener("error",failure);
+    signal?.addEventListener("abort",abort,{once:true});
+    refresh();
+    ceiling = setTimeout(() => finish(reject,stopError()),deadlines.attempt);
+    try { worker.postMessage({type:"transcribe",pcm,...request},[pcm.buffer]); }
+    catch { finish(reject,new AsrWindowError("asr-unavailable",{stage,shared:true})); }
   });
 }
 
-function createWorker() {
-  try {
-    return new Worker(new URL("./caption-worker.mjs", import.meta.url), {type: "module"});
-  } catch (error) {
-    throw new SpeechError("asr-unavailable", error);
-  }
-}
+/** Transcribe independent source windows, returning usable results even if later windows fail. */
+export async function transcribeWindows(windows,{
+  onProgress,onWarning,onWindow,signal,language = "ko",profile = "quality",backend = "auto",allowFallback = true,
+  purpose = "captions",glossary,asrGlossaryMode = "review-only",previousWindows,retryWindowIds,
+  workerFactory = defaultWorker,deadlineOverrides = {},jobId = `asr-${Date.now()}-${++jobSequence}`,
+} = {}) {
+  const plan = resolveAsrPlan({purpose,qualityMode:profile,language,backend,allowFallback});
+  const deadlines = {...DEADLINES,...deadlineOverrides};
+  const terms = normalizeGlossary(glossary,{maxTerms:purpose === "recheck" ? 12 : 20,maxCharacters:purpose === "recheck" ? 120 : 160});
+  const glossaryMode = purpose === "recheck" ? "decoder" : asrGlossaryMode === "decoder" ? "decoder" : "review-only";
+  const record = {requestedProfile:profile,requestedModel:plan.requestedModel,requestedBackend:backend,
+    runtimeVersion:ASR_RUNTIME_VERSION,vadVersion:VAD_VERSION,language,purpose,glossaryMode};
+  let worker, workerBackend, workerSamples = 0, candidateIndex = 0;
+  let chosenBackend = plan.candidates[0].backend;
+  let fallbackReason;
+  const callerSignal = signal;
+  const taskController = new AbortController();
+  const cancelTask = () => taskController.abort(callerSignal.reason);
+  callerSignal?.addEventListener("abort",cancelTask,{once:true});
+  if (callerSignal?.aborted) cancelTask();
+  const timer = setTimeout(() => taskController.abort(new DOMException("ASR job deadline reached","TimeoutError")),deadlines.job);
+  signal = taskController.signal;
 
-async function processSpeechWindows(clips, {
-  onProgress, onWarning, signal, language = "ko", profile = "quality", backend = "auto", allowFallback = true,
-} = {}, glossary) {
-  if (signal?.aborted) throw abortReason(signal);
-  if (!clips.length) return [];
-  if (!["precise", "quality", "fast"].includes(profile)) throw new TypeError("지원하는 음성 인식 모델을 선택해 주세요.");
-  if (!["auto", "wasm", "webgpu"].includes(backend)) throw new TypeError("지원하는 음성 인식 처리 방식을 선택해 주세요.");
-  if (typeof Worker !== "function" || typeof WebAssembly !== "object") {
-    throw new Error("이 브라우저에서는 기기 내 음성 인식을 사용할 수 없습니다.");
-  }
-
-  let worker = createWorker();
-  let activeProfile = profile;
-  let activeBackend = backend;
-  let workerBackend;
-  let workerSamples = 0;
-  function resetWorker() {
-    worker.terminate();
-    worker = createWorker();
-    workerBackend = undefined;
+  function stopWorker() {
+    worker?.terminate();
+    worker = workerBackend = undefined;
     workerSamples = 0;
   }
-  const result = [];
+  function announce(code,message,windowId,spec,clipIndex,clipCount) {
+    const warning = {code,message,windowId,requestedProfile:profile,profile:spec.profile,backend:chosenBackend};
+    onWarning?.(warning);
+    onProgress?.({...warning,stage:"fallback",progress:0,clipIndex,clipCount});
+  }
+
   try {
-    for (const [index, item] of clips.entries()) {
-      if (signal?.aborted) throw abortReason(signal);
-      const input = typeof item === "function" ? await item() : item;
-      const clipIndex = index + 1;
-      const clipCount = clips.length;
-      const notify = ({stage, progress, file, wordTiming, backend: preferredDevice}) => {
-        workerBackend = preferredDevice ?? workerBackend;
-        const completion = stage === "transcribing" ? Math.floor((index + (progress ?? 0) / 100) / clipCount * 100) : progress;
-        onProgress?.({stage, progress: completion, file, wordTiming, clipIndex, clipCount, profile: activeProfile, backend: preferredDevice});
-      };
-      const read = async () => {
-        const pcm = prepareAudio(input);
-        const samples = pcm.length;
-        if (glossary && samples > RECHECK_AUDIO_LIMIT) throw new RangeError("다시 듣기는 한 번에 12초 이하의 구간을 선택해 주세요.");
-        if (workerBackend === "webgpu" && workerSamples + samples > GPU_WORKER_AUDIO_LIMIT) resetWorker();
-        const cues = await readClip(worker, pcm, {
-          language, profile: activeProfile, backend: activeBackend, glossary, signal, onProgress: notify,
-        });
-        if (workerBackend === "webgpu") workerSamples += samples;
-        return cues;
-      };
-      const announce = warning => {
-        onWarning?.(warning);
-        onProgress?.({...warning, stage: "fallback", progress: 0, clipIndex, clipCount});
-      };
-      let cues;
-      while (true) {
-        try {
-          cues = await read();
-          break;
-        } catch (error) {
-          if (signal?.aborted) throw error;
-          if (error?.code === "webgpu-unavailable" && activeBackend !== "wasm") {
-            activeBackend = "wasm";
-            announce({code: "asr-backend-fallback", message: WEBGPU_FALLBACK, profile: activeProfile, backend: activeBackend});
-          } else if (error?.code === "asr-unavailable" && activeProfile !== "fast" && allowFallback && (onWarning || onProgress)) {
-            const isPrecise = activeProfile === "precise";
-            activeProfile = isPrecise ? "quality" : "fast";
-            activeBackend = "wasm";
-            announce({code: "asr-profile-downgrade", message: isPrecise ? PRECISE_DOWNGRADE : DOWNGRADE,
-              requestedProfile: profile, profile: activeProfile, backend: activeBackend});
-          } else {
-            throw error;
-          }
-          resetWorker();
+    return await runAsrJob(windows,{jobId,signal,onWindow,onWarning,previousWindows,retryWindowIds,baseProvenance:record,
+      async execute(window,{index,count}) {
+        const clipIndex = index + 1, clipCount = count;
+        if (workerFactory === defaultWorker && (typeof Worker !== "function" || typeof WebAssembly !== "object")) {
+          throw new AsrWindowError("runtime-unavailable",{stage:"starting",shared:true,retryable:false,provenance:record});
         }
-      }
-      result.push(cues);
-      onProgress?.({stage: "transcribing", progress: Math.floor(clipIndex / clipCount * 100), clipIndex, clipCount, profile: activeProfile});
-    }
-    return result;
+        let pcm, audioDiagnostics;
+        try {
+          const input = await asyncDeadline(() => window.read(signal),{signal,timeout:deadlines.source,
+            timeoutError:new AsrWindowError("source-audio-unreadable",{stage:"source"})});
+          pcm = prepareAudio(input);
+          audioDiagnostics = inspectAudioWindow({channels:input?.channels || [pcm],
+            sampleRate:input?.diagnosticSampleRate ?? input?.sampleRate ?? SAMPLE_RATE,sourceStart:window.start});
+        } catch (failure) {
+          if (signal?.aborted || failure?.name === "AbortError") throw failure;
+          throw new AsrWindowError("source-audio-unreadable",{stage:"source",retryable:failure?.retryable,provenance:record});
+        }
+        if (purpose === "recheck" && pcm.length > RECHECK_AUDIO_LIMIT) throw new AsrWindowError("source-audio-unreadable",{stage:"source"});
+        const attempts = [];
+        let downloadRetries = 0;
+        for (;;) {
+          signal?.throwIfAborted();
+          const spec = plan.candidates[candidateIndex];
+          const attemptId = `${jobId}:${window.id}:${attempts.length + 1}`;
+          const attemptStart = performance.now();
+          const metadata = {...record,attemptId,plannedProfile:spec.profile,plannedModel:spec.id,plannedModelRevision:spec.revision,
+            plannedBackend:chosenBackend,pcmSamples:pcm.length,inputSampleRate:SAMPLE_RATE,audioDiagnostics,fallbackReason};
+          let currentStage = "starting", observedModel;
+          const notify = data => {
+            currentStage = data.stage;
+            observedModel = data.provenance ?? observedModel;
+            workerBackend = data.backend ?? workerBackend;
+            const amount = data.progress ?? 0;
+            const progress = data.stage === "transcribing" ? Math.floor((index + amount / 100) / clipCount * 100) : data.progress;
+            onProgress?.({...data,progress,clipIndex,clipCount,windowId:window.id,profile:spec.profile});
+          };
+          try {
+            if (workerBackend === "webgpu" && workerSamples + pcm.length > GPU_WORKER_AUDIO_LIMIT) stopWorker();
+            try { worker ||= workerFactory(); }
+            catch { throw new AsrWindowError("asr-unavailable",{stage:"starting",shared:true}); }
+            const response = await readAttempt(worker,pcm.slice(),{
+              jobId,windowId:window.id,attemptId,language,profile:spec.profile,backend:chosenBackend,purpose,
+              glossary:glossaryMode === "decoder" ? terms : [],glossaryMode,
+            },{signal,deadlines,notify});
+            signal?.throwIfAborted();
+            const actual = response.provenance || {};
+            workerBackend = actual.backend ?? workerBackend;
+            if (workerBackend === "webgpu") workerSamples += pcm.length;
+            attempts.push({attemptId,status:"completed",backend:actual.backend,profile:spec.profile,durationMs:Math.round(performance.now() - attemptStart)});
+            onProgress?.({stage:"transcribing",progress:Math.floor(clipIndex / clipCount * 100),clipIndex,clipCount,windowId:window.id,profile:spec.profile});
+            return {status:response.status || (response.cues?.length || response.candidate ? "succeeded" : "no-speech"),
+              cues:response.cues || [],candidate:response.candidate,
+              provenance:{...metadata,...actual,attempts,attemptCount:attempts.length}};
+          } catch (error) {
+            const attemptedBackend = workerBackend || chosenBackend;
+            stopWorker();
+            if (signal?.aborted || error?.name === "AbortError") {
+              const timedOut = signal.reason?.name === "TimeoutError";
+              attempts.push({attemptId,status:timedOut ? "failed" : "cancelled",stage:currentStage,backend:attemptedBackend,
+                profile:spec.profile,durationMs:Math.round(performance.now() - attemptStart)});
+              throw new AsrWindowError(timedOut ? "job-timeout" : "asr-decode-failed",{stage:currentStage,
+                provenance:{...metadata,...observedModel,attempts,attemptCount:attempts.length}});
+            }
+            const code = error?.code || "asr-decode-failed";
+            attempts.push({attemptId,status:"failed",code,stage:error?.stage,backend:attemptedBackend,profile:spec.profile,
+              durationMs:Math.round(performance.now() - attemptStart)});
+            if (code === "webgpu-unavailable" && chosenBackend !== "wasm") {
+              chosenBackend = "wasm";
+              fallbackReason = code;
+              announce("asr-backend-fallback","같은 음성 모델을 CPU에서 이어서 실행해요.",window.id,spec,clipIndex,clipCount);
+            } else if (["asr-download-failed","asr-download-timeout"].includes(code) && downloadRetries < 1) {
+              downloadRetries++;
+              announce("asr-download-retry","같은 음성 모델의 다운로드를 한 번 더 시도해요.",window.id,spec,clipIndex,clipCount);
+            } else if (["asr-unavailable","model-memory","asr-download-failed","asr-download-timeout"].includes(code) && candidateIndex + 1 < plan.candidates.length) {
+              candidateIndex++;
+              chosenBackend = plan.candidates[candidateIndex].backend;
+              fallbackReason = code;
+              downloadRetries = 0;
+              announce("asr-profile-downgrade","Whisper Base를 실행할 수 없어 빠른 Whisper Tiny로 전환해요.",window.id,plan.candidates[candidateIndex],clipIndex,clipCount);
+            } else throw new AsrWindowError(code,{stage:error?.stage,shared:error?.shared,retryable:error?.retryable,
+              provenance:{...metadata,...error?.provenance,attempts,attemptCount:attempts.length}});
+          }
+        }
+      },
+    });
   } finally {
-    worker.terminate();
+    clearTimeout(timer);
+    callerSignal?.removeEventListener("abort",cancelTask);
+    stopWorker();
   }
 }
 
-/** Transcribe ordered mono PCM windows and return clip-relative cue and optional aligned word times. */
-export function transcribeClips(clips, options) {
-  return processSpeechWindows(clips, options);
+/** Compatibility wrapper for independently embedded callers. */
+export async function transcribeClips(clips,options) {
+  const report = await transcribeWindows(clips,options);
+  if (report.status === "cancelled") throw options?.signal?.reason ?? new DOMException("음성 인식이 취소됐습니다.","AbortError");
+  if (report.status === "failed") throw new AsrWindowError(report.windows.find(item => item.error)?.error.code || "asr-unavailable");
+  return report.windows.map(item => item.cues);
 }
 
-/** Re-listen to one short PCM window with user-supplied terms. The returned candidate has no timings. */
-export async function recheckCaptionAudio(audio, {glossary, language = "ko", ...options} = {}) {
+/** Re-listen without modifying original cues or claiming word timing. */
+export async function recheckCaptionAudio(audio,{glossary,language = "ko",...options} = {}) {
   if (!Array.isArray(glossary)) throw new TypeError("다시 들을 용어를 배열로 입력해 주세요.");
-  const terms = [...new Set(glossary.filter(term => typeof term === "string")
-    .map(term => term.normalize("NFC").replace(/\s+/gu, " ").trim()).filter(term => /[\p{L}\p{N}]/u.test(term)))];
-  if (!terms.length) throw new TypeError("다시 들을 용어를 한 개 이상 입력해 주세요.");
-  if (terms.length > 12 || terms.join("").length > 120) throw new RangeError("용어는 12개와 총 120자까지 입력할 수 있습니다.");
-  const [candidate] = await processSpeechWindows([audio], {...options, language, profile: "quality", allowFallback: false}, terms);
-  return candidate;
+  if (!normalizeGlossary(glossary,{maxTerms:12,maxCharacters:120}).length) throw new TypeError("다시 들을 용어를 한 개 이상 입력해 주세요.");
+  const report = await transcribeWindows([audio],{...options,language,profile:"quality",purpose:"recheck",allowFallback:false,glossary});
+  if (report.status === "cancelled") throw options.signal?.reason ?? new DOMException("음성 인식이 취소됐습니다.","AbortError");
+  if (report.status === "failed") throw new AsrWindowError(report.windows[0]?.error?.code || "asr-unavailable");
+  return report.windows[0]?.candidate || "";
 }

@@ -1,26 +1,28 @@
-const TRANSFORMERS = "https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/";
+import {ASR_PROFILES,ASR_SAMPLE_RATE as SAMPLE_RATE,ASR_RUNTIME_VERSION,ASR_GPU_BYTES} from "./asr-profiles.mjs";
+import {probeAsrCapabilities} from "./asr-capabilities.mjs";
+import {VAD_VERSION,VAD_FRAME_SAMPLES as VAD_STEP,segmentSpeech,speechBlocks} from "./vad-policy.mjs";
+import {decodeWhisperBlock} from "./whisper-decode-adapter.mjs";
+
+const TRANSFORMERS = `https://cdn.jsdelivr.net/npm/@huggingface/transformers@${ASR_RUNTIME_VERSION}/dist/`;
 const ONNX_RUNTIME = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0-dev.20250409-89f8206ba4/dist/ort.webgpu.min.mjs";
 const SILERO = "https://cdn.jsdelivr.net/gh/snakers4/silero-vad@63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/silero_vad.onnx";
-const PROFILES = {
-  precise: {id: "Xenova/whisper-small", revision: "2d67713f236afa48a18992566e7647f6ca848e13", bytes: 251_500_000},
-  quality: {id: "Xenova/whisper-base", revision: "64da57285918e20ea79ea5c88eed7197933abaa8", bytes: 79_800_000},
-  fast: {id: "Xenova/whisper-tiny", revision: "5332fcc35e32a33b86612b9a57a89be7906102b1", bytes: 43_700_000},
-};
-const GPU_DTYPE = {encoder_model: "fp32", decoder_model_merged: "q4"};
-const GPU_BYTES = 209_500_000;
-const SAMPLE_RATE = 16_000;
-const VAD_STEP = 512;
 const VAD_CONTEXT = 64;
-const VAD_END_GAP = .24 * SAMPLE_RATE;
-const VAD_MIN_CONFIDENT = .256 * SAMPLE_RATE;
-const SPEECH_BLOCK_LIMIT = 24 * SAMPLE_RATE;
 
 let vadPromise;
 let speechModelPromise;
 let speechBackend = "wasm";
+let active;
+
+function send(type,fields) {
+  if (active) {
+    const {jobId,windowId,attemptId} = active;
+    self.postMessage({type,jobId,windowId,attemptId,...fields});
+  }
+}
 
 function progress(stage, fields = {}) {
-  self.postMessage({type: "progress", stage, ...fields});
+  if (active) active.stage = stage;
+  send("progress",{stage,...fields});
 }
 
 function loadVAD() {
@@ -35,50 +37,34 @@ function loadVAD() {
 }
 
 async function detectSpeech(pcm) {
-  progress("detecting-speech", {progress: 0});
+  progress("detecting-speech",{progress:0,work:0});
   const {session, Tensor} = await loadVAD();
   const frame = new Float32Array(VAD_CONTEXT + VAD_STEP);
-  const input = new Tensor("float32", frame, [1, frame.length]);
-  const sr = new Tensor("int64", BigInt64Array.of(BigInt(SAMPLE_RATE)), []);
-  let state = new Tensor("float32", new Float32Array(256), [2, 1, 128]);
-  const spans = [];
-  let start = -1;
-  let lastSpeech = 0;
-  let confident = 0;
-
-  function closeSpan() {
-    if (start >= 0 && confident >= VAD_MIN_CONFIDENT) spans.push([start, lastSpeech]);
-    start = -1;
-    confident = 0;
-  }
-
+  const input = new Tensor("float32",frame,[1,frame.length]);
+  const sr = new Tensor("int64",BigInt64Array.of(BigInt(SAMPLE_RATE)),[]);
+  let state = new Tensor("float32",new Float32Array(256),[2,1,128]);
+  const frames = [];
   try {
     for (let offset = 0; offset < pcm.length; offset += VAD_STEP) {
-      const end = Math.min(pcm.length, offset + VAD_STEP);
-      frame.copyWithin(0, VAD_STEP);
-      frame.fill(0, VAD_CONTEXT);
-      frame.set(pcm.subarray(offset, end), VAD_CONTEXT);
-      const {output, stateN} = await session.run({input, sr, state});
+      const end = Math.min(pcm.length,offset + VAD_STEP);
+      frame.copyWithin(0,VAD_STEP);
+      frame.fill(0,VAD_CONTEXT);
+      const values = pcm.subarray(offset,end);
+      frame.set(values,VAD_CONTEXT);
+      const {output,stateN} = await session.run({input,sr,state});
       state.dispose();
       state = stateN;
       const probability = output.data[0];
       output.dispose();
-      if (probability >= .58) {
-        if (start < 0) start = offset;
-        confident += end - offset;
-        lastSpeech = end;
-      } else if (start >= 0 && probability >= .35) {
-        lastSpeech = end;
-      } else if (start >= 0 && end - lastSpeech >= VAD_END_GAP) {
-        closeSpan();
-      }
+      let energy = 0;
+      for (const value of values) energy += value * value;
+      frames.push({probability,rms:Math.sqrt(energy / values.length)});
       if (offset && offset % (VAD_STEP * 96) === 0) {
-        progress("detecting-speech", {progress: Math.floor(offset / pcm.length * 100)});
+        progress("detecting-speech",{progress:Math.floor(offset / pcm.length * 100),work:offset});
       }
     }
-    closeSpan();
-    progress("detecting-speech", {progress: 100});
-    return spans;
+    progress("detecting-speech",{progress:100,work:pcm.length});
+    return {...segmentSpeech(frames,{length:pcm.length}),frames};
   } finally {
     state.dispose();
     input.dispose();
@@ -86,82 +72,53 @@ async function detectSpeech(pcm) {
   }
 }
 
-function speechBlocks(spans, length) {
-  const blocks = [];
-  for (const [start, end] of spans) {
-    const paddedStart = Math.max(0, start - .16 * SAMPLE_RATE);
-    const paddedEnd = Math.min(length, end + .20 * SAMPLE_RATE);
-    const previous = blocks.at(-1);
-    if (previous && paddedStart - previous[1] <= 1.5 * SAMPLE_RATE && paddedEnd - previous[0] <= SPEECH_BLOCK_LIMIT) {
-      previous[1] = paddedEnd;
-      continue;
-    }
-    // Split long passages only between detected speech spans. Shared padding must
-    // not transcribe the same audio twice when two neighboring blocks meet.
-    if (previous && paddedStart < previous[1]) {
-      const boundary = Math.round((paddedStart + previous[1]) / 2);
-      previous[1] = boundary;
-      blocks.push([boundary, paddedEnd]);
-    } else {
-      blocks.push([paddedStart, paddedEnd]);
-    }
-  }
-  return blocks;
-}
-
-async function selectBackend(profile, preference) {
-  if (profile !== "quality" || preference === "wasm") return "wasm";
-  const gpu = self.navigator?.gpu;
-  if (!gpu) return "wasm";
-  let adapter;
-  try {
-    adapter = await gpu.requestAdapter({powerPreference: "high-performance"});
-  } catch {
-    return "wasm";
-  }
-  if (!adapter) return "wasm";
-  const info = adapter.info;
-  const software = adapter.isFallbackAdapter || info?.isFallbackAdapter ||
-    /swiftshader|llvmpipe|software/i.test([info?.architecture, info?.device, info?.description].join(" "));
-  if (preference === "auto" && (software || adapter.limits.maxStorageBufferBindingSize < 64 * 1024 * 1024)) return "wasm";
-  return "webgpu";
-}
-
 function loadSpeechModel(profile, backendPreference) {
   speechModelPromise ??= (async () => {
-    const {id, revision, bytes} = PROFILES[profile];
-    progress("loading-model", {progress: 0});
-    speechBackend = await selectBackend(profile, backendPreference);
+    const modelSpec = ASR_PROFILES[profile];
+    const {id,revision,bytes} = modelSpec;
+    progress("initializing-model",{progress:0});
+    const capability = await probeAsrCapabilities({modelSpec,preference:backendPreference});
+    const {backend,dtype} = capability;
+    speechBackend = backend;
     if (profile === "quality" && backendPreference === "webgpu" && speechBackend !== "webgpu") {
       const error = new Error("A WebGPU adapter is not available.");
       error.code = "webgpu-unavailable";
       throw error;
     }
     const files = new Map();
+    const received = new Set();
     progress("loading-model", {progress: 0, backend: speechBackend});
     const {env, pipeline, Tensor} = await import(`${TRANSFORMERS}transformers.min.js`);
     env.allowLocalModels = false;
     env.useBrowserCache = typeof caches !== "undefined";
     env.backends.onnx.wasm.numThreads = 1;
     env.backends.onnx.wasm.wasmPaths = TRANSFORMERS;
-    const total = speechBackend === "webgpu" ? GPU_BYTES : bytes;
+    const total = speechBackend === "webgpu" ? ASR_GPU_BYTES : bytes;
     const model = await pipeline("automatic-speech-recognition", id, {
       revision,
       device: speechBackend,
-      dtype: speechBackend === "webgpu" ? GPU_DTYPE : "q8",
+      dtype,
       progress_callback(event) {
+        if (event.status === "done" && /(?:encoder_model|decoder_model_merged).*\.onnx$/u.test(event.file || "")) {
+          received.add(event.file.includes("encoder_model") ? "encoder" : "decoder");
+          if (received.size === 2) progress("initializing-model",{progress:98,backend:speechBackend});
+        }
         if (event.status !== "progress" || !Number.isFinite(event.loaded)) return;
         files.set(event.file, event.loaded);
         const loaded = [...files.values()].reduce((total, value) => total + value, 0);
         progress("loading-model", {
-          file: event.file, backend: speechBackend, progress: Math.min(97, Math.floor(loaded / total * 97)),
+          file:event.file,backend:speechBackend,loaded,progress: Math.min(97, Math.floor(loaded / total * 97)),
         });
       },
     });
-    const outputNames = model.model.sessions.decoder_model_merged.outputNames;
-    const wordTiming = profile !== "fast" && outputNames.some(name => name.startsWith("cross_attentions."));
-    progress("loading-model", {progress: 100, wordTiming, backend: speechBackend});
-    return {model, Tensor, wordTiming};
+    const outputNames = model.model.sessions.decoder_model_merged?.outputNames || [];
+    const wordTiming = modelSpec.wordTiming && Array.isArray(model.model.configs.generation_config?.alignment_heads) &&
+      outputNames.some(name => name.startsWith("cross_attentions."));
+    const provenance = {actualProfile:profile,actualModel:id,modelRevision:revision,backend,dtype,wordTiming,
+      runtimeVersion:ASR_RUNTIME_VERSION,capabilityReasons:capability.reasonCodes};
+    if (active) active.provenance = provenance;
+    progress("initializing-model",{progress:100,wordTiming,backend:speechBackend,provenance});
+    return {model,Tensor,wordTiming,provenance};
   })();
   return speechModelPromise;
 }
@@ -268,9 +225,10 @@ function coversTranscript(cues, transcript) {
     cues.every((cue, index) => !index || cue.start >= cues[index - 1].end);
 }
 
-async function blockCues(model, audio, options, offset, spans, wordTiming) {
+async function blockCues(model, audio, options, offset, spans, wordTiming, decode = (samples, mode) =>
+  model(samples,{...options,return_timestamps:mode})) {
   const duration = audio.length / SAMPLE_RATE;
-  const result = await model(audio, {...options, return_timestamps: wordTiming ? "word" : true});
+  const result = await decode(audio,wordTiming ? "word" : true);
   const transcript = recognizedText(result);
   if (!transcript) return [];
   const blockEnd = offset + duration;
@@ -291,7 +249,7 @@ async function blockCues(model, audio, options, offset, spans, wordTiming) {
   // A second decode can provide phrase boundaries, but must not replace the first transcript.
   let segments;
   try {
-    const segmented = await model(audio, {...options, return_timestamps: true});
+    const segmented = await decode(audio,true);
     segments = sentenceCues(segmented.chunks || [], offset, duration, spans);
   } catch {
     return [audioCue];
@@ -304,95 +262,97 @@ async function blockCues(model, audio, options, offset, spans, wordTiming) {
   });
 }
 
-async function recognize(pcm, spans, profile, language, backend) {
-  const blocks = speechBlocks(spans, pcm.length);
-  const {model, Tensor, wordTiming} = await loadSpeechModel(profile, backend);
-  progress("transcribing", {progress: 0});
+async function recognize(pcm,vad,profile,language,backend,terms,glossaryMode) {
+  const {spans,frames} = vad;
+  const blocks = speechBlocks(spans,pcm.length,frames);
+  const {model,Tensor,wordTiming,provenance} = await loadSpeechModel(profile,backend);
+  if (active) active.provenance = provenance;
   let selected = language;
   if (!selected || selected === "auto") {
-    const longest = blocks.reduce((best, block) => block[1] - block[0] > best[1] - best[0] ? block : best);
-    selected = await detectLanguage(model, Tensor, pcm.subarray(...longest));
+    const longest = blocks.reduce((best,block) => block[1] - block[0] > best[1] - best[0] ? block : best);
+    progress("encoding",{progress:0});
+    selected = await detectLanguage(model,Tensor,pcm.subarray(...longest));
   }
   const cues = [];
-  for (const [index, [start, end]] of blocks.entries()) {
-    const audio = pcm.subarray(start, end);
+  const promptUsage = [];
+  let tokens = 0;
+  for (const [index,[start,end]] of blocks.entries()) {
+    const audio = pcm.subarray(start,end);
     const completed = Math.round(index / blocks.length * 100);
-    let tokens = 0;
     const streamer = {
-      put() {
-        if (++tokens % 16 === 0) progress("transcribing", {progress: completed});
-      },
+      put() { if (++tokens % 8 === 0) progress("transcribing",{progress:completed,work:tokens}); },
       end() {},
     };
-    const options = {
-      task: "transcribe", language: selected, chunk_length_s: 25, stride_length_s: 4,
-      no_repeat_ngram_size: 4, max_new_tokens: Math.ceil(Math.min(25, audio.length / SAMPLE_RATE) * 10 + 20),
-      streamer,
+    const options = {task:"transcribe",language:selected,chunk_length_s:25,stride_length_s:4,
+      no_repeat_ngram_size:4,max_new_tokens:Math.ceil(audio.length / SAMPLE_RATE * 10 + 20),streamer};
+    const decode = async (samples,mode) => {
+      progress("encoding",{progress:completed,work:index});
+      if (glossaryMode !== "decoder" || !terms.length) return model(samples,{...options,return_timestamps:mode});
+      try {
+        const result = await decodeWhisperBlock({model,audio:samples,options,terms,timestampMode:mode});
+        promptUsage.push(result.promptUsage);
+        return result;
+      } catch {
+        promptUsage.push({mode:"fallback",termsUsed:[],termsOmitted:terms.map(term => term.id)});
+        return model(samples,{...options,return_timestamps:mode});
+      }
     };
-    cues.push(...await blockCues(model, audio, options, start / SAMPLE_RATE, spans, wordTiming));
-    progress("transcribing", {progress: Math.round((index + 1) / blocks.length * 100)});
+    cues.push(...await blockCues(model,audio,options,start / SAMPLE_RATE,spans,wordTiming,decode));
+    progress("transcribing",{progress:Math.round((index + 1) / blocks.length * 100),work:tokens});
   }
-  return cues.sort((left, right) => left.start - right.start);
+  progress("postprocessing",{progress:100});
+  return {cues:cues.sort((left,right) => left.start - right.start),provenance:{...provenance,language:selected,promptUsage}};
 }
 
-async function recheck(pcm, glossary, language, backend) {
-  const {model, Tensor} = await loadSpeechModel("quality", backend);
-  progress("transcribing", {progress: 0});
-  const config = model.model.configs.generation_config;
-  const selected = language === "auto" ? await detectLanguage(model, Tensor, pcm) : language;
-  const languageId = config.lang_to_id[`<|${selected}|>`];
-  if (!Number.isInteger(languageId)) throw new Error("지원하는 음성 언어를 선택해 주세요.");
-  const tokenizer = model.tokenizer;
-  const special = new Set(tokenizer.all_special_ids);
-  const tokenize = value => tokenizer.encode(value, {add_special_tokens: false});
-  const terms = tokenize(" " + glossary.join(", ")).filter(id => !special.has(id)).slice(0, 80);
-  const prefix = [
-    ...tokenize("<|startofprev|>"), ...terms, config.decoder_start_token_id,
-    languageId, config.task_to_id.transcribe, config.no_timestamps_token_id,
-  ];
-  const {input_features: features} = await model.processor(pcm);
-  let output;
+async function recheck(pcm,terms,language,backend) {
+  const {model,Tensor,provenance} = await loadSpeechModel("quality",backend);
+  if (active) active.provenance = provenance;
+  progress("encoding",{progress:0});
+  const selected = language === "auto" ? await detectLanguage(model,Tensor,pcm) : language;
   let tokens = 0;
-  try {
-    output = await model.model.generate({
-      inputs: features, decoder_input_ids: prefix, language: selected, task: "transcribe",
-      return_timestamps: false, no_repeat_ngram_size: 4, max_new_tokens: Math.ceil(pcm.length / SAMPLE_RATE * 10 + 16),
-      streamer: {
-        put() { if (++tokens % 16 === 0) progress("transcribing", {progress: 0}); },
-        end() {},
-      },
-    });
-    const text = tokenizer.decode(output.tolist()[0].slice(prefix.length), {skip_special_tokens: true});
-    progress("transcribing", {progress: 100});
-    return normalizeText(text);
-  } finally {
-    features.dispose();
-    output?.dispose();
-  }
+  const options = {language:selected,task:"transcribe",no_repeat_ngram_size:4,
+    max_new_tokens:Math.ceil(pcm.length / SAMPLE_RATE * 10 + 16),streamer:{
+      put() { if (++tokens % 8 === 0) progress("transcribing",{progress:0,work:tokens}); },
+      end() {},
+    }};
+  const result = await decodeWhisperBlock({model,audio:pcm,options,terms,timestampMode:false,tokenBudget:80});
+  progress("postprocessing",{progress:100});
+  return {candidate:normalizeText(result.text),provenance:{...provenance,language:selected,promptUsage:[result.promptUsage]}};
 }
 
-self.addEventListener("message", async ({data}) => {
-  const {type, pcm, language, profile, backend, glossary} = data;
-  if (type !== "transcribe") return;
-  let code = "vad-unavailable";
+export {blockCues,speechBlocks};
+
+globalThis.self?.addEventListener("message",async ({data}) => {
+  const {type,pcm,language,profile,backend,purpose,glossary = [],glossaryMode,jobId,windowId,attemptId} = data || {};
+  if (type !== "transcribe" || active) return;
+  active = {jobId,windowId,attemptId,stage:"starting"};
+  const base = {runtimeVersion:ASR_RUNTIME_VERSION,vadVersion:VAD_VERSION,actualModel:null,modelRevision:null,backend:null,dtype:null,wordTiming:false};
   try {
-    if (pcm.length < SAMPLE_RATE / 6 || !pcm.some(value => Math.abs(value) > .00005)) {
-      self.postMessage(glossary ? {type: "result", candidate: ""} : {type: "result", cues: []});
+    if (pcm.length < VAD_STEP * 3 || !pcm.some(value => Math.abs(value) > .00005)) {
+      send("result",{status:"no-speech",cues:[],candidate:"",provenance:base});
       return;
     }
-    const spans = await detectSpeech(pcm);
-    code = "asr-unavailable";
-    if (glossary) {
-      const candidate = spans.length ? await recheck(pcm, glossary, language, backend) : "";
-      self.postMessage({type: "result", candidate});
+    const vad = await detectSpeech(pcm);
+    const observed = {speechCoverage:vad.coverage, speechSpans:vad.spans.length,rejectedShortSpans:vad.rejectedSpans.length};
+    if (!vad.spans.length) {
+      const uncertain = vad.rejectedSpans.some(span => span.peak >= .78 && span.speechRms >= .004);
+      send("result",{status:uncertain ? "uncertain" : "no-speech",cues:[],candidate:"",provenance:{...base,...observed}});
       return;
     }
-    const cues = spans.length ? await recognize(pcm, spans, profile, language, backend) : [];
-    self.postMessage({type: "result", cues});
+    const result = purpose === "recheck" ? await recheck(pcm,glossary,language,backend)
+      : await recognize(pcm,vad,profile,language,backend,glossary,glossaryMode);
+    send("result",{...result,status:result.cues?.length || result.candidate ? "succeeded" : "uncertain",
+      provenance:{...base,...result.provenance,...observed}});
   } catch (error) {
-    if (code === "asr-unavailable" && (error?.code === "webgpu-unavailable" || speechBackend === "webgpu")) {
-      code = "webgpu-unavailable";
-    }
-    self.postMessage({type: "failed", code, detail: String(error?.message || error)});
-  }
+    const stage = active.stage;
+    const detail = String(error?.message || error);
+    let code, shared;
+    if (stage === "detecting-speech") { code = "vad-unavailable"; shared = true; }
+    else if (speechBackend === "webgpu" || error?.code === "webgpu-unavailable") code = "webgpu-unavailable";
+    else if (/out of memory|cannot allocate|allocation failed/i.test(detail)) { code = "model-memory"; shared = stage !== "transcribing"; }
+    else if (stage === "loading-model" && /fetch|network|load.*file|http/i.test(detail)) { code = "asr-download-failed"; shared = true; }
+    else if (["loading-model","initializing-model","starting"].includes(stage)) { code = "asr-unavailable"; shared = true; }
+    else code = "asr-decode-failed";
+    send("failed",{code,stage,shared,provenance:{...base,...active.provenance}});
+  } finally { active = null; }
 });

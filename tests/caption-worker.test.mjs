@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
-import {readFileSync} from "node:fs";
 import test from "node:test";
-import {runInNewContext} from "node:vm";
-
-const worker = readFileSync(new URL("../dist/caption-worker.mjs", import.meta.url), "utf8");
-const {blockCues, speechBlocks} = runInNewContext(`${worker}\n({blockCues, speechBlocks});`, {self: {addEventListener() {}}});
+import {blockCues,speechBlocks} from "../dist/caption-worker.mjs";
 const sampleRate = 16_000;
 const offset = 3;
 const duration = 5;
