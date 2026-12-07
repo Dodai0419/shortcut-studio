@@ -1,0 +1,902 @@
+{
+  "version": 1,
+  "provenance": {
+    "speechSource": "https://www.openslr.org/40/",
+    "speechLicense": "CC-BY-4.0",
+    "referenceSource": "https://huggingface.co/datasets/TeamUNIVA/ko_asr_benchmarks/tree/987cedce3de1a73ce286789483fa3fb7778e0164",
+    "referenceLicense": "CC-BY-4.0",
+    "frozenPilotSha256": "fbf9cd618bcd9aaf7e16e611bc2420875cf925515060160768320ecd2a41c035",
+    "readModel": {
+      "id": "Systran/faster-whisper-small",
+      "revision": "536b0662742c02347bc0e980a01041f333bce120",
+      "device": "cpu",
+      "computeType": "int8",
+      "options": {
+        "language": "ko",
+        "beam_size": 3,
+        "word_timestamps": true,
+        "vad_filter": true,
+        "vad_parameters": {
+          "min_silence_duration_ms": 380
+        },
+        "condition_on_previous_text": false
+      }
+    },
+    "scope": "Frozen real public read ASR, synthetic overlays and no-speech audio controls, hand-written text controls; no gold time boundaries."
+  },
+  "rows": [
+    {
+      "id": "118_003_0487",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 12.9909,
+      "reference": "그는 또 특별배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량미 확보 지시와 관련이 있을 것이라고 추정했다",
+      "raw": "그는 또 특별 배급 대상인 수도평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량 미역고 지시와 관련이 있을 것이라고 추정했다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "3"
+        },
+        {
+          "kind": "name",
+          "text": "김정은"
+        }
+      ],
+      "speaker": 118,
+      "spokenReference": "그는 또 특별배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 삼 년치 군량미 확보 지시와 관련이 있을 것이라고 추정했다"
+    },
+    {
+      "id": "118_003_0487-mix10",
+      "split": "calibration",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 12.9909,
+      "reference": "그는 또 특별배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량미 확보 지시와 관련이 있을 것이라고 추정했다",
+      "raw": "그는 또 특별 배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 굴량매 없고 지시와 관련이 있을 것이라고 주장했다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "3"
+        },
+        {
+          "kind": "name",
+          "text": "김정은"
+        }
+      ],
+      "speaker": 118,
+      "spokenReference": "그는 또 특별배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 삼 년치 군량미 확보 지시와 관련이 있을 것이라고 추정했다",
+      "sourceId": "118_003_0487"
+    },
+    {
+      "id": "118_003_0311",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 7.7765,
+      "reference": "아니 그런데 사실 이 절차상으로 따지면 교육부 장관이 이미 1 2순위 중에 1명을 정해야 돼요",
+      "raw": "아니 그런데 사실 이 절차상으로 따지면 교육보장관이 이미 1,2순위 중에 한 명을 정해야 돼요.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1"
+        },
+        {
+          "kind": "number",
+          "text": "2"
+        }
+      ],
+      "speaker": 118,
+      "spokenReference": "아니 그런데 사실 이 절차상으로 따지면 교육부 장관이 이미 일 이 순위 중에 한 명을 정해야 돼요"
+    },
+    {
+      "id": "105_003_2232",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 14.7921,
+      "reference": "2 3$를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 푼 더 줘서 문제를 해결했다",
+      "raw": "23달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 분 더 줘서 문제를 해결했다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        },
+        {
+          "kind": "number",
+          "text": "3"
+        }
+      ],
+      "speaker": 105,
+      "spokenReference": "이 삼 달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 푼 더 줘서 문제를 해결했다"
+    },
+    {
+      "id": "105_003_2232-mix10",
+      "split": "calibration",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 14.7921,
+      "reference": "2 3$를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 푼 더 줘서 문제를 해결했다",
+      "raw": "2, 3달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 분 더 줘서 문제를 해결했다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        },
+        {
+          "kind": "number",
+          "text": "3"
+        }
+      ],
+      "speaker": 105,
+      "spokenReference": "이 삼 달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 푼 더 줘서 문제를 해결했다",
+      "sourceId": "105_003_2232"
+    },
+    {
+      "id": "105_003_2853",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 6.8583,
+      "reference": "마이너스 금리 예치제도 효과를 보완하기 위한 목적이다",
+      "raw": "마이너스 금리 예치 제도 효과를 보완하기 위한 목적이다.",
+      "critical": [],
+      "speaker": 105,
+      "spokenReference": "마이너스 금리 예치제도 효과를 보완하기 위한 목적이다"
+    },
+    {
+      "id": "121_003_1184",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 9.5102,
+      "reference": "1세기 전에 발명된 콘돔은 20세기 말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠",
+      "raw": "일세기 전에 발명된 콘돔은 20세기말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1"
+        },
+        {
+          "kind": "number",
+          "text": "20"
+        }
+      ],
+      "speaker": 121,
+      "spokenReference": "일 세기 전에 발명된 콘돔은 이십 세기 말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠"
+    },
+    {
+      "id": "121_003_1184-mix10",
+      "split": "calibration",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 9.5102,
+      "reference": "1세기 전에 발명된 콘돔은 20세기 말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠",
+      "raw": "일세기 전에 발명된 콘돔은 20세기말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1"
+        },
+        {
+          "kind": "number",
+          "text": "20"
+        }
+      ],
+      "speaker": 121,
+      "spokenReference": "일 세기 전에 발명된 콘돔은 이십 세기 말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠",
+      "sourceId": "121_003_1184"
+    },
+    {
+      "id": "121_003_1333",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 10.7979,
+      "reference": "국내에서 1년 동안 재활용되는 가전제품이 16만 톤에 이르는데 대부분 구리와 철 플라스틱 등 원자재로 분리돼 다시 쓰입니다",
+      "raw": "국내에서 1년 동안 재활용되는 가전제품이 16만톤에 이르는데 대부분 구리와 철, 플라스틱 등 원자재로 분리돼 다시 쓰입니다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1"
+        },
+        {
+          "kind": "number",
+          "text": "16"
+        }
+      ],
+      "speaker": 121,
+      "spokenReference": "국내에서 일 년 동안 재활용되는 가전제품이 십 육 만 톤에 이르는데 대부분 구리와 철 플라스틱 등 원자재로 분리돼 다시 쓰입니다"
+    },
+    {
+      "id": "147_003_0513",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 8.8064,
+      "reference": "이들 도시 및 다른 25개의 도시에는 각각 2000만 명 이상의 주민이 살게 될 것이다",
+      "raw": "이들 도시 및 다른 25개의 도시에는 각 2천만 명 이상의 주민이 살게 될 것이다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "25"
+        },
+        {
+          "kind": "number",
+          "text": "2000"
+        }
+      ],
+      "speaker": 147,
+      "spokenReference": "이들 도시 및 다른 스물 다섯 개의 도시에는 각각 이천 만 명 이상의 주민이 살게 될 것이다"
+    },
+    {
+      "id": "147_003_0513-mix10",
+      "split": "calibration",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 8.8064,
+      "reference": "이들 도시 및 다른 25개의 도시에는 각각 2000만 명 이상의 주민이 살게 될 것이다",
+      "raw": "이들 도시 및 다른 25개의 도시에는 각각 2천만 명 이상의 주민이 살게 될 것이다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "25"
+        },
+        {
+          "kind": "number",
+          "text": "2000"
+        }
+      ],
+      "speaker": 147,
+      "spokenReference": "이들 도시 및 다른 스물 다섯 개의 도시에는 각각 이천 만 명 이상의 주민이 살게 될 것이다",
+      "sourceId": "147_003_0513"
+    },
+    {
+      "id": "147_003_2940",
+      "split": "calibration",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 9.3549,
+      "reference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다",
+      "raw": "이러한 계획에 의해서 강물을 뺀다. 정숙은 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "critical": [],
+      "speaker": 147,
+      "spokenReference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다"
+    },
+    {
+      "id": "126_003_2632",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 9.0165,
+      "reference": "박씨의 인터뷰는 일본에서 니코니코 홈페이지를 통해 8월 4일 오후 10시에 방영된다",
+      "raw": "박스의 인터뷰는 일본에서 니크니커 홈페이지를 통해 8월 4일 오후 10시에 반영된다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "8"
+        },
+        {
+          "kind": "number",
+          "text": "4"
+        },
+        {
+          "kind": "number",
+          "text": "10"
+        }
+      ],
+      "speaker": 126,
+      "spokenReference": "박씨의 인터뷰는 일본에서 니코니코 홈페이지를 통해 팔 월 사 일 오후 열 시에 방영된다"
+    },
+    {
+      "id": "126_003_2632-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 9.0165,
+      "reference": "박씨의 인터뷰는 일본에서 니코니코 홈페이지를 통해 8월 4일 오후 10시에 방영된다",
+      "raw": "박스의 인터뷰는 일본에서 니크니커 홈페이지를 통해 8월 4일 오후 10시에 반영된다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "8"
+        },
+        {
+          "kind": "number",
+          "text": "4"
+        },
+        {
+          "kind": "number",
+          "text": "10"
+        }
+      ],
+      "speaker": 126,
+      "spokenReference": "박씨의 인터뷰는 일본에서 니코니코 홈페이지를 통해 팔 월 사 일 오후 열 시에 방영된다",
+      "sourceId": "126_003_2632"
+    },
+    {
+      "id": "126_003_2095",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 7.6481,
+      "reference": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다",
+      "raw": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다.",
+      "critical": [],
+      "speaker": 126,
+      "spokenReference": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다"
+    },
+    {
+      "id": "132_003_1101",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 5.7787,
+      "reference": "이세우 전체적으로 2분이 병원에 지금 입원하셨었는데요",
+      "raw": "이제요. 전체적으로 두 분이 병원에 지금 입원하셨는데요.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        }
+      ],
+      "speaker": 132,
+      "spokenReference": "이세우 전체적으로 두 분이 병원에 지금 입원하셨었는데요"
+    },
+    {
+      "id": "132_003_1101-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 5.7787,
+      "reference": "이세우 전체적으로 2분이 병원에 지금 입원하셨었는데요",
+      "raw": "이제요, 전체적으로 두 분이 병원에 지금 입원하셨었는데요",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        }
+      ],
+      "speaker": 132,
+      "spokenReference": "이세우 전체적으로 두 분이 병원에 지금 입원하셨었는데요",
+      "sourceId": "132_003_1101"
+    },
+    {
+      "id": "132_003_1379",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 6.8286,
+      "reference": "과거 2009년 2013년 제도 변경때도 비슷한 패턴이 반복됐다",
+      "raw": "과거 2009년 2013년 제도 변경 때도 비슷한 패턴이 반복됐다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2009"
+        },
+        {
+          "kind": "number",
+          "text": "2013"
+        }
+      ],
+      "speaker": 132,
+      "spokenReference": "과거 이천 구 년 이천 십 삼 년 제도 변경때도 비슷한 패턴이 반복됐다"
+    },
+    {
+      "id": "137_003_2535",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 15.9262,
+      "reference": "부림사건은 1981년 공안 당국이 사회과학 독서모임을 하던 학생 교사 회사원 등 22명을 영장 없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다",
+      "raw": "부림 사건은 1981년 공안 당국이 사회가 독서 모임을 하던 학생교사 회사원 등 22명을 영장없이 체포해 불법 감금하고 기소한 부산 지역 최대 공안 사건이다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1981"
+        },
+        {
+          "kind": "number",
+          "text": "22"
+        },
+        {
+          "kind": "name",
+          "text": "부림 사건"
+        }
+      ],
+      "speaker": 137,
+      "spokenReference": "부림사건은 천 구백 팔십 일 년 공안 당국이 사회과학 독서모임을 하던 학생 교사 회사원 등 스물 두 명을 영장 없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다"
+    },
+    {
+      "id": "137_003_2535-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 15.9262,
+      "reference": "부림사건은 1981년 공안 당국이 사회과학 독서모임을 하던 학생 교사 회사원 등 22명을 영장 없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다",
+      "raw": "부림사건은 1981년 공안당국이 사회가 독서 모임을 하던 학생교사회사원 등 22명을 영장없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "1981"
+        },
+        {
+          "kind": "number",
+          "text": "22"
+        },
+        {
+          "kind": "name",
+          "text": "부림 사건"
+        }
+      ],
+      "speaker": 137,
+      "spokenReference": "부림사건은 천 구백 팔십 일 년 공안 당국이 사회과학 독서모임을 하던 학생 교사 회사원 등 스물 두 명을 영장 없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다",
+      "sourceId": "137_003_2535"
+    },
+    {
+      "id": "137_003_1618",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 7.5738,
+      "reference": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못 하게 만드는 이유가 된 겁니다",
+      "raw": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못하게 만드는 이유가 된 겁니다.",
+      "critical": [
+        {
+          "kind": "negation",
+          "text": "못 하게"
+        }
+      ],
+      "speaker": 137,
+      "spokenReference": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못 하게 만드는 이유가 된 겁니다"
+    },
+    {
+      "id": "149_003_0775",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 5.8158,
+      "reference": "전범국가로서 제 2차 세계대전을 일으켜 패전한지 70년만이다",
+      "raw": "전범 국가로서 제2차 세계대전을 일케어 회전한 지 70년 만이다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        },
+        {
+          "kind": "number",
+          "text": "70"
+        }
+      ],
+      "speaker": 149,
+      "spokenReference": "전범국가로서 제 이 차 세계대전을 일으켜 패전한지 칠십 년만이다"
+    },
+    {
+      "id": "149_003_0775-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 5.8158,
+      "reference": "전범국가로서 제 2차 세계대전을 일으켜 패전한지 70년만이다",
+      "raw": "전범 국가로서 제 2차 세계대전을 일케어 패전한 지 70년 만이다",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2"
+        },
+        {
+          "kind": "number",
+          "text": "70"
+        }
+      ],
+      "speaker": 149,
+      "spokenReference": "전범국가로서 제 이 차 세계대전을 일으켜 패전한지 칠십 년만이다",
+      "sourceId": "149_003_0775"
+    },
+    {
+      "id": "149_003_2344",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 5.8478,
+      "reference": "재발 완화형과는 달리 재발기와 재발기 사이에도 병이 진행된다",
+      "raw": "제발 원호화형과는 달리 제발 교화 제발기 사이에도 병이 진행된다",
+      "critical": [],
+      "speaker": 149,
+      "spokenReference": "재발 완화형과는 달리 재발기와 재발기 사이에도 병이 진행된다"
+    },
+    {
+      "id": "104_003_0890",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 8.5689,
+      "reference": "박씨는 지난 5일에도 본보 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다",
+      "raw": "박 씨는 지난 5일에도 본부 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "5"
+        },
+        {
+          "kind": "name",
+          "text": "박씨"
+        },
+        {
+          "kind": "negation",
+          "text": "아니었다"
+        }
+      ],
+      "speaker": 104,
+      "spokenReference": "박씨는 지난 오 일에도 본보 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다"
+    },
+    {
+      "id": "104_003_0890-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 8.5689,
+      "reference": "박씨는 지난 5일에도 본보 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다",
+      "raw": "박 씨는 지난 5일에도 본부 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "5"
+        },
+        {
+          "kind": "name",
+          "text": "박씨"
+        },
+        {
+          "kind": "negation",
+          "text": "아니었다"
+        }
+      ],
+      "speaker": 104,
+      "spokenReference": "박씨는 지난 오 일에도 본보 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다",
+      "sourceId": "104_003_0890"
+    },
+    {
+      "id": "104_003_0253",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 10.4323,
+      "reference": "현재 백화점과 영화관 등은 오픈해 영업하고 있고 테마파크 및 아파트 등의 공사는 2018년 완공을 목표로 진행돼 왔다",
+      "raw": "현재 백화점과 영어관 등은 오픈에 영업하고 있고 테마파크 및 아파트 등의 공사는 2018년 완공을 목표로 진행되어 왔다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2018"
+        }
+      ],
+      "speaker": 104,
+      "spokenReference": "현재 백화점과 영화관 등은 오픈해 영업하고 있고 테마파크 및 아파트 등의 공사는 이천 십 팔 년 완공을 목표로 진행돼 왔다"
+    },
+    {
+      "id": "112_003_1591",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 8.0573,
+      "reference": "검거 당시 정씨 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다",
+      "raw": "검고 당시 정시 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다.",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2015"
+        },
+        {
+          "kind": "name",
+          "text": "정씨"
+        }
+      ],
+      "speaker": 112,
+      "spokenReference": "검거 당시 정씨 아들로 추정되는 이천 십 오 년생 아이도 있었다고 경찰은 전했다"
+    },
+    {
+      "id": "112_003_1591-mix10",
+      "split": "holdout",
+      "cohort": "synthetic-music-mix",
+      "category": "synthetic_music_mix_10db",
+      "durationSeconds": 8.0573,
+      "reference": "검거 당시 정씨 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다",
+      "raw": "검거 당시 정 씨 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다",
+      "critical": [
+        {
+          "kind": "number",
+          "text": "2015"
+        },
+        {
+          "kind": "name",
+          "text": "정씨"
+        }
+      ],
+      "speaker": 112,
+      "spokenReference": "검거 당시 정씨 아들로 추정되는 이천 십 오 년생 아이도 있었다고 경찰은 전했다",
+      "sourceId": "112_003_1591"
+    },
+    {
+      "id": "112_003_2940",
+      "split": "holdout",
+      "cohort": "public-read-speech",
+      "category": "open_read_speech",
+      "durationSeconds": 14.9841,
+      "reference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다",
+      "raw": "이러한 계획에 의해서 광물을 뺀다. 정수군 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "critical": [],
+      "speaker": 112,
+      "spokenReference": "이러한 계획에 의해서 강물을 뺀다 정수근물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다"
+    },
+    {
+      "id": "negative-calibration-silence-0",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "silence",
+      "durationSeconds": 5.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261203
+    },
+    {
+      "id": "negative-calibration-silence-1",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "silence",
+      "durationSeconds": 9.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261204
+    },
+    {
+      "id": "negative-calibration-pink_noise-0",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "pink_noise",
+      "durationSeconds": 9.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261205
+    },
+    {
+      "id": "negative-calibration-pink_noise-1",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "pink_noise",
+      "durationSeconds": 14.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261206
+    },
+    {
+      "id": "negative-calibration-synthetic_music-0",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "synthetic_music",
+      "durationSeconds": 14.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261207
+    },
+    {
+      "id": "negative-calibration-synthetic_music-1",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "synthetic_music",
+      "durationSeconds": 19.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261208
+    },
+    {
+      "id": "negative-calibration-percussive_sfx-0",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "percussive_sfx",
+      "durationSeconds": 19.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261209
+    },
+    {
+      "id": "negative-calibration-percussive_sfx-1",
+      "split": "calibration",
+      "cohort": "synthetic-no-speech",
+      "category": "percussive_sfx",
+      "durationSeconds": 5.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261210
+    },
+    {
+      "id": "negative-holdout-silence-0",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "silence",
+      "durationSeconds": 9.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261303
+    },
+    {
+      "id": "negative-holdout-silence-1",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "silence",
+      "durationSeconds": 14.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261304
+    },
+    {
+      "id": "negative-holdout-pink_noise-0",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "pink_noise",
+      "durationSeconds": 14.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261305
+    },
+    {
+      "id": "negative-holdout-pink_noise-1",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "pink_noise",
+      "durationSeconds": 19.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261306
+    },
+    {
+      "id": "negative-holdout-synthetic_music-0",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "synthetic_music",
+      "durationSeconds": 19.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261307
+    },
+    {
+      "id": "negative-holdout-synthetic_music-1",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "synthetic_music",
+      "durationSeconds": 5.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261308
+    },
+    {
+      "id": "negative-holdout-percussive_sfx-0",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "percussive_sfx",
+      "durationSeconds": 5.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261309
+    },
+    {
+      "id": "negative-holdout-percussive_sfx-1",
+      "split": "holdout",
+      "cohort": "synthetic-no-speech",
+      "category": "percussive_sfx",
+      "durationSeconds": 9.0,
+      "reference": "",
+      "raw": "",
+      "critical": [],
+      "syntheticAudioSeed": 20261310
+    },
+    {
+      "id": "ordinary-mistake",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "계산에 실수 있어요.",
+      "raw": "계산에 실수 있어요.",
+      "mustPreserve": true,
+      "critical": []
+    },
+    {
+      "id": "ordinary-odd-number",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "이 배열에는 홀수 있어요.",
+      "raw": "이 배열에는 홀수 있어요.",
+      "mustPreserve": true,
+      "critical": []
+    },
+    {
+      "id": "bare-name",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "철수 있어요.",
+      "raw": "철수 있어요.",
+      "mustPreserve": true,
+      "critical": [
+        {
+          "kind": "name",
+          "text": "철수"
+        }
+      ]
+    },
+    {
+      "id": "honorific-name",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "철수 씨 있어요.",
+      "raw": "철수 씨 있어요.",
+      "mustPreserve": true,
+      "critical": [
+        {
+          "kind": "name",
+          "text": "철수 씨"
+        }
+      ]
+    },
+    {
+      "id": "amount-and-negation",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "회의에서는 30만 원을 바꾸지 않겠습니다.",
+      "raw": "회의에서는 30만 원을 바꾸지 않겠습니다.",
+      "mustPreserve": true,
+      "critical": [
+        {
+          "kind": "number",
+          "text": "30만 원"
+        },
+        {
+          "kind": "negation",
+          "text": "않겠습니다"
+        }
+      ]
+    },
+    {
+      "id": "conditional-negative",
+      "split": "regression",
+      "cohort": "synthetic-text-control",
+      "category": "protected-surface",
+      "durationSeconds": 3,
+      "reference": "조건을 확인하지 않으면 작업하지 않겠습니다.",
+      "raw": "조건을 확인하지 않으면 작업하지 않겠습니다.",
+      "mustPreserve": true,
+      "critical": [
+        {
+          "kind": "negation",
+          "text": "않으면"
+        },
+        {
+          "kind": "negation",
+          "text": "않겠습니다"
+        }
+      ]
+    }
+  ]
+}

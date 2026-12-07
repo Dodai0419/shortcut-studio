@@ -782,7 +782,7 @@ export async function suggestBrowserHeadline(draft, clip, {signal,useCueTimeline
   signal?.throwIfAborted();
   const context = document.createElement("canvas").getContext("2d");
   return suggestClipHeadline(clip,{preset,fitCandidate:text => Boolean(naturalHeadline(context,width,text)),
-    useCueTimeline,reasonHint:clip.audioStatus,context:clip.transcriptSegments ?? []});
+    useCueTimeline,reasonHint:clip.audioStatus,context:clip.neighborSegments ?? []});
 }
 
 async function koreanDraftChecker(segments, settings, warnings, onProgress) {
@@ -1001,6 +1001,8 @@ export async function prepareLocalShorts(source, {
       return {id:`clip-${number}`,start,end,clipRevision:1,usesTranscriptRevision:transcript.transcriptRevision,captionTimebase:"clip-seconds",
         selectionReason:selectionReasons[selectionDetails[index]?.reason] || "",
         selectionEvidence,transcriptSegments:relevantSpeech.filter(cue => cue.end > start && cue.start < end),
+        neighborSegments:(useSharedSpeech || imported ? speech : selectionSpeech).filter(cue =>
+          (cue.end <= start && cue.end >= start - 3) || (cue.start >= end && cue.start <= end + 3)),
         cues,waveform:waveforms[index] || [],audioStatus,retryWindowIds,reviewed:false};
     });
     const draft = {schemaVersion:1,clips,warnings,selection,source:sourceInfo,settings,recognition,transcriptRef:transcriptRef(transcript,revisionId)};
@@ -1036,7 +1038,7 @@ export async function retranscribeBrowserDraft(source, previous, {profile,onProg
     ["precise","quality","fast"].includes(settings.profile) ? settings.profile : "quality";
   const fixedRanges = previous.clips.map(clip => [clip.start,clip.end]);
   const updated = await prepareLocalShorts(source,{...settings, resolution:settings.width, count:fixedRanges.length,
-    autoCaptions:true, selectionStrategy:"activity",fixedRanges,forceNewAsr:true,profile:chosen,onProgress,signal});
+    autoCaptions:true,sourceCaptionSignature:"",selectionStrategy:"activity",fixedRanges,forceNewAsr:true,profile:chosen,onProgress,signal});
   const hasStoredTrack = previous.source.selectedAudioTrack != null;
   if (hasStoredTrack && previous.source.selectedAudioTrack !== updated.source.selectedAudioTrack) {
     throw new Error("저장된 작업과 같은 오디오 트랙을 사용해 주세요.");
@@ -1045,6 +1047,7 @@ export async function retranscribeBrowserDraft(source, previous, {profile,onProg
   for (const [index, clip] of updated.clips.entries()) {
     const old = previous.clips[index];
     clip.clipRevision = old.clipRevision || 1;
+    if (clip.headline) clip.headline.clipRevision = clip.clipRevision;
     clip.selectionReason = old.selectionReason;
     clip.previousApprovedCues = old.cues.map(({id,start,end,text}) => ({id,start,end,text}));
     if (["manual","none","disabled"].includes(old.headlineMode) || (!old.headlineMode && old.title)) {

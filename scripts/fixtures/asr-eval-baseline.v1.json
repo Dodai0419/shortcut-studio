@@ -1,0 +1,328 @@
+{
+  "version": 1,
+  "fixtureSha256": "2111f4538240ad8266dd141e8b68a16d3b309204e5c0fad199653f7cae5db576",
+  "runtime": {
+    "mode": "frozen-utterance-text-review",
+    "orthography": "vendored-wasm",
+    "neuralContext": {
+      "status": "not-run",
+      "reason": "fixed-text-fixture"
+    },
+    "activeLearnedCandidates": null
+  },
+  "rows": [
+    {
+      "id": "118_003_0487",
+      "text": "그는 또 특별 배급 대상인 수도평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 군량 미역고 지시와 관련이 있을 것이라고 추정했다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "118_003_0487-mix10",
+      "text": "그는 또 특별 배급 대상인 수도 평양의 식량 배급 사정이 날이 갈수록 나빠지고 있다면서 이는 김정은의 3년치 굴량매 없고 지시와 관련이 있을 것이라고 주장했다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "118_003_0311",
+      "text": "아니 그런데 사실 이 절차상으로 따지면 교육보장관이 이미 1,2순위 중에 한 명을 정해야 돼요.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "105_003_2232",
+      "text": "23달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 분 더 줘서 문제를 해결했다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "105_003_2232-mix10",
+      "text": "2, 3달러를 더 달라고 해서 공항경찰들과 말다툼을 벌이는 경우는 종종 봤지만 결국 대부분 요구하는 대로 몇 분 더 줘서 문제를 해결했다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "105_003_2853",
+      "text": "마이너스 금리 예치 제도 효과를 보완하기 위한 목적이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "121_003_1184",
+      "text": "일세기 전에 발명된 콘돔은 20세기말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "121_003_1184-mix10",
+      "text": "일세기 전에 발명된 콘돔은 20세기말 인류가 직면한 성병과 임신을 동시에 막아주는 위대한 발명품이었죠.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "121_003_1333",
+      "text": "국내에서 1년 동안 재활용되는 가전제품이 16만톤에 이르는데 대부분 구리와 철, 플라스틱 등 원자재로 분리돼 다시 쓰입니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "147_003_0513",
+      "text": "이들 도시 및 다른 25개의 도시에는 각 2천만 명 이상의 주민이 살게 될 것이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "147_003_0513-mix10",
+      "text": "이들 도시 및 다른 25개의 도시에는 각각 2천만 명 이상의 주민이 살게 될 것이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "147_003_2940",
+      "text": "이러한 계획에 의해서 강물을 뺀다. 정숙은 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "126_003_2632",
+      "text": "박스의 인터뷰는 일본에서 니크니커 홈페이지를 통해 8월 4일 오후 10시에 반영된다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "126_003_2632-mix10",
+      "text": "박스의 인터뷰는 일본에서 니크니커 홈페이지를 통해 8월 4일 오후 10시에 반영된다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "126_003_2095",
+      "text": "손재주가 별로 없는 사람들은 처음에 자주 상처를 입었을 것입니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "132_003_1101",
+      "text": "이제요. 전체적으로 두 분이 병원에 지금 입원하셨는데요.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "132_003_1101-mix10",
+      "text": "이제요, 전체적으로 두 분이 병원에 지금 입원하셨었는데요",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "132_003_1379",
+      "text": "과거 2009년 2013년 제도 변경 때도 비슷한 패턴이 반복됐다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "137_003_2535",
+      "text": "부림 사건은 1981년 공안 당국이 사회가 독서 모임을 하던 학생교사 회사원 등 22명을 영장없이 체포해 불법 감금하고 기소한 부산 지역 최대 공안 사건이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "137_003_2535-mix10",
+      "text": "부림사건은 1981년 공안당국이 사회가 독서 모임을 하던 학생교사회사원 등 22명을 영장없이 체포해 불법 감금하고 기소한 부산지역 최대 공안사건이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "137_003_1618",
+      "text": "이게 유족들을 격분시켜서 지금까지도 요양비 신청을 못하게 만드는 이유가 된 겁니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "149_003_0775",
+      "text": "전범 국가로서 제2차 세계대전을 일케어 회전한 지 70년 만이다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "149_003_0775-mix10",
+      "text": "전범 국가로서 제 2차 세계대전을 일케어 패전한 지 70년 만이다",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "149_003_2344",
+      "text": "제발 원호화형과는 달리 제발 교화 제발기 사이에도 병이 진행된다",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "104_003_0890",
+      "text": "박 씨는 지난 5일에도 본부 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "104_003_0890-mix10",
+      "text": "박 씨는 지난 5일에도 본부 등 언론과 장시간 전화 인터뷰를 할 정도로 증상이 심한 상태가 아니었다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "104_003_0253",
+      "text": "현재 백화점과 영어관 등은 오픈에 영업하고 있고 테마파크 및 아파트 등의 공사는 2018년 완공을 목표로 진행되어 왔다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "112_003_1591",
+      "text": "검고 당시 정시 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "112_003_1591-mix10",
+      "text": "검거 당시 정 씨 아들로 추정되는 2015년생 아이도 있었다고 경찰은 전했다",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "112_003_2940",
+      "text": "이러한 계획에 의해서 광물을 뺀다. 정수군 물론 그렇다고 수문을 전부 다 활짝 연 것은 아니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-silence-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-silence-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-pink_noise-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-pink_noise-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-synthetic_music-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-synthetic_music-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-percussive_sfx-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-calibration-percussive_sfx-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-silence-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-silence-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-pink_noise-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-pink_noise-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-synthetic_music-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-synthetic_music-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-percussive_sfx-0",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "negative-holdout-percussive_sfx-1",
+      "text": "",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "ordinary-mistake",
+      "text": "계산에 실 수 있어요.",
+      "pending": 0,
+      "applied": 1
+    },
+    {
+      "id": "ordinary-odd-number",
+      "text": "이 배열에는 홀 수 있어요.",
+      "pending": 0,
+      "applied": 1
+    },
+    {
+      "id": "bare-name",
+      "text": "철 수 있어요.",
+      "pending": 0,
+      "applied": 1
+    },
+    {
+      "id": "honorific-name",
+      "text": "철수 씨 있어요.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "amount-and-negation",
+      "text": "회의에서는 30만 원을 바꾸지 않겠습니다.",
+      "pending": 0,
+      "applied": 0
+    },
+    {
+      "id": "conditional-negative",
+      "text": "조건을 확인하지 않으면 작업하지 않겠습니다.",
+      "pending": 0,
+      "applied": 0
+    }
+  ],
+  "revision": "1961f81396673eed989d1f44b1f23a4a53810af8"
+}

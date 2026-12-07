@@ -12,7 +12,7 @@ jobs:
   validate:
     name: Browser and local server
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -31,6 +31,15 @@ jobs:
         run: |
           test -f local-server/server.py
           python -m compileall -q local-server
+      - name: Install local server and evaluation test dependencies
+        run: |
+          python -m pip install -r local-server/requirements.txt -r scripts/requirements-asr-evaluation.txt
+      - name: Run local server contract and behavior tests
+        run: python -m unittest discover -s local-server -p 'test_*.py'
+      - name: Evaluate checked-in Korean speech references
+        run: |
+          python -m unittest discover -s scripts -p test_asr_evaluation.py
+          python scripts/evaluate-asr.py --public-fixture --check --summary --output "$RUNNER_TEMP/shortcut-asr-evaluation.json"
       - name: Package the checked browser version
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: git archive --format=tar.gz --output=shortcut-studio-browser.tar.gz "$GITHUB_SHA" -- dist
@@ -42,3 +51,24 @@ jobs:
           path: shortcut-studio-browser.tar.gz
           if-no-files-found: error
           retention-days: 7
+  browser-e2e:
+    name: Upload, review, partial retry and export
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install 'playwright==1.62.0'
+          python -m playwright install --with-deps chrome
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg
+      - name: Verify caption review through MP4 and SRT download
+        run: |
+          python tests/e2e/check-browser.py
+          python tests/e2e/check-full-transcript.py
