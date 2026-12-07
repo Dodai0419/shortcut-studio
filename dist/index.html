@@ -194,8 +194,10 @@
                   <label>자막 테두리<select id="caption-style"><option value="outline">그림자·외곽선</option><option value="boxed">어두운 배경</option></select></label>
                   <label data-asr-only>음성 언어<select id="audio-language"><option value="ko" selected>한국어</option><option value="auto">자동 감지</option><option value="en">영어</option><option value="ja">일본어</option><option value="zh">중국어</option></select></label>
                   <label data-asr-only>음성 인식<select id="caption-profile"><option value="quality" selected>표준 초안 (Whisper Base)</option><option value="precise">정밀 초안 (Whisper Small)</option><option value="fast">빠른 초안 (Whisper Tiny)</option></select></label>
+                  <label data-asr-only>인식 처리 장치<select id="asr-backend" aria-describedby="asr-backend-note"><option value="auto">자동</option><option value="wasm">CPU</option><option value="webgpu" disabled>WebGPU (정밀 초안 실험)</option></select></label>
                 </div>
                 <p class="input-note" data-asr-only>첫 사용 때 선택한 모델을 내려받아요. 정밀 초안은 약 250MB이며, 인식 시간과 메모리가 더 필요해요.</p>
+                <p class="input-note" id="asr-backend-note" data-asr-only role="status"></p>
                 <label class="caption-glossary-label" data-asr-only>
                   용어 힌트
                   <textarea id="caption-glossary" rows="2" placeholder="계엄, 선관위" aria-describedby="caption-glossary-help" aria-errormessage="form-error"></textarea>
@@ -315,6 +317,8 @@
               <option value="precise">정밀 초안 (Whisper Small)</option>
               <option value="fast">빠른 초안 (Whisper Tiny)</option>
             </select>
+            <label for="result-redraft-backend">인식 처리 장치</label>
+            <select id="result-redraft-backend"><option value="auto">자동</option><option value="wasm">CPU</option><option value="webgpu" disabled>WebGPU (정밀 초안 실험)</option></select>
             <button class="secondary-button" type="button" id="result-redraft" aria-describedby="result-redraft-help">같은 원본으로 새 자막 초안</button>
             <button class="text-button" type="button" id="result-redraft-cancel" hidden>재인식 취소</button>
             <input type="file" id="result-redraft-input" accept="video/*,.mp4,.mov,.m4v,.mkv,.webm" aria-label="새 자막 초안에 사용할 원본 영상" hidden>
@@ -389,12 +393,30 @@
           <label class="review-clip-label">검토할 클립<select data-review="clip"></select></label>
           <p class="input-note review-time" data-review="clip-time"></p>
           <p class="input-note review-selection" data-review="selection-reason" hidden></p>
+          <details class="review-evidence" data-review="selection-evidence" hidden>
+            <summary>구간 선정 근거와 경계 확인</summary>
+            <p class="input-note" data-review="selection-evidence-summary"></p>
+            <ul class="review-risk-list" data-review="selection-risks" hidden></ul>
+            <div class="review-tools">
+              <button class="text-button" type="button" data-review="listen-cut-start">시작 컷 앞뒤 듣기</button>
+              <button class="text-button" type="button" data-review="listen-cut-end">끝 컷 앞뒤 듣기</button>
+              <button class="text-button" type="button" data-review="stop-cut-listen" hidden>클립으로 돌아가기</button>
+            </div>
+            <p class="input-note" data-review="cut-listen-status" role="status" hidden></p>
+          </details>
           <div class="review-recognition" data-review="recognition-info" hidden>
             <p class="input-note" data-review="recognition-status" role="status"></p>
             <div class="review-tools">
+              <label class="review-retry-profile" data-review="recognition-profile-wrap" hidden>재인식 방식
+                <select data-review="recognition-profile"><option value="">현재 방식 유지</option><option value="precise">정밀 초안</option><option value="quality">표준 초안</option><option value="fast">빠른 초안</option></select>
+              </label>
               <button class="secondary-button" type="button" data-review="recognition-retry" hidden>이 구간 자막 다시 인식</button>
               <button class="text-button" type="button" data-review="recognition-cancel" hidden>재인식 취소</button>
             </div>
+            <details class="review-evidence" data-review="diagnostics" hidden>
+              <summary>음성 인식·문맥 검사 상세</summary>
+              <ul class="review-risk-list" data-review="diagnostic-list"></ul>
+            </details>
           </div>
           <div class="review-player">
             <video data-review="video" controls playsinline preload="metadata" aria-label="원본 영상"></video>
@@ -436,6 +458,7 @@
                 <button class="text-button" type="button" data-review="headline-listen" hidden>근거 구간 듣기</button>
               </div>
               <blockquote data-review="headline-source"></blockquote>
+              <p class="input-note" data-review="headline-evidence-time" hidden></p>
             </div>
             <label class="review-approve" data-review="headline-confirm-wrap" hidden>
               <input type="checkbox" data-review="headline-confirm"> <span data-review="headline-confirm-label">이 클립의 제목을 확인했어요.</span>
@@ -457,7 +480,7 @@
               <input data-review="srt" type="file" accept=".srt,application/x-subrip,text/plain" aria-label="선택한 클립의 SRT 파일" hidden>
             </div>
           </div>
-          <p class="input-note">시간은 선택한 클립 시작을 0초로 계산해요.</p>
+          <p class="input-note">시간은 클립 시작이 0초예요. 구간 경계를 먼저 듣고, 이름·숫자·부정 표현과 시간을 확인한 뒤 제목을 검토하세요.</p>
           <div class="review-sync" role="group" aria-label="이 클립의 자막 싱크" data-review="sync-controls" hidden>
             <div class="review-sync-heading">
               <strong>이 클립의 자막 싱크</strong>

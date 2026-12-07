@@ -1,3 +1,5 @@
+import {createHighlightTopicIndex,linkHighlightAnswer} from "./highlight-semantics.mjs";
+
 const hookPattern = /[?？]|왜|어떻게|무엇|어째서|어떤 차이|핵심은|비결|결론부터|가장 중요한|한 가지|딱 하나|반드시|실수|\b(?:why|how|what if|the trick)\b/iu;
 const contextPattern = /^(?:그리고|그러니까|그런데|근데|그래서|그러면|이어서|그러므로|어쨌든|앞서|앞에서|그것은|그거는|이것은|이거는|이렇게|그렇게)(?:[,.，]?\s|$)|^\s*(?:and|so|then|as I said)\b/iu;
 const evidencePattern = /예를 들|왜냐하면|때문|실제로|비교|차이|원인은|방법|순서|첫째|먼저|대신|경우|반대로|하면|수치|\b(?:because|for example|instead|step|compare)\b/iu;
@@ -6,7 +8,6 @@ const promotionPattern = /구독\s*(?:과|이랑|해|부탁|눌러)|좋아요\s*
 const quietCue = /^\s*(?:[[(](?:음악|박수|웃음|무음|효과음|music|applause|laughter|silence)[\])]|[♪♫\s]+)\s*$/iu;
 const closedEnding = /[.!?。！？]["'”’」』)]*$|(?:니다|세요|어요|아요|해요|되죠|했죠|맞죠|했다|한다|된다|였다|이다)["'”’」』)]*$/u;
 const openEnding = /(?:이라서|어서|아서|해서|하면서|하면|라면|고|지만|인데|는데|니까|고요|위해|그리고|또는)[,，…]?$/u;
-const stopwords = new Set("그리고 그래서 하지만 그런데 그러니까 따라서 합니다 했습니다 됩니다 말입니다 있어요 없어요 있어 없는 있는 이런 저런 하는 해서 우리가 여러분 정말 지금 이제 바로 the and are was this you that for with from what how".split(" "));
 
 function lowerBound(values, target) {
   let first = 0;
@@ -29,8 +30,8 @@ function transcript(cues, total, fps) {
     const ending = closedEnding.test(text) ? 1 : openEnding.test(text) ? -1 : 0;
     const questionMark = text.search(/[?？]/u);
     const endsQuestion = /[?？]["'”’」』)]*$|(?:나요|까요|습니까)\s*$/u.test(text);
-    const answer = questionMark >= 0 && !endsQuestion && ending === 1 &&
-      (evidencePattern.test(text.slice(questionMark + 1)) || payoffPattern.test(text.slice(questionMark + 1)));
+    const answer = questionMark >= 0 && !endsQuestion && ending === 1 ?
+      linkHighlightAnswer(text.slice(0,questionMark + 1),text.slice(questionMark + 1),{sameCue:true}) : 0;
     return [{start,end,text,ending,hook:hookPattern.test(text),dependent:contextPattern.test(text),
       evidence:evidencePattern.test(text),payoff:payoffPattern.test(text),promotion:promotionPattern.test(text),
       question:questionMark >= 0 || endsQuestion,endsQuestion,answer}];
@@ -45,6 +46,17 @@ function transcript(cues, total, fps) {
       reach.push(0);
     }
     reach[reach.length - 1] = Math.max(reach.at(-2) || 0, cuesByTime.at(-1).end);
+  }
+  for (const [index,cue] of cuesByTime.entries()) {
+    cue.repliesTo = [];
+    if (cue.endsQuestion) continue;
+    for (let at = index - 1; at >= Math.max(0,index - 5); at--) {
+      const previous = cuesByTime[at];
+      if (cue.start - previous.end > fps * 5) break;
+      if (!previous.endsQuestion) continue;
+      const link = linkHighlightAnswer(previous.text,cue.text);
+      if (link) cue.repliesTo.push({start:previous.start,link});
+    }
   }
   return {cues:cuesByTime,reach};
 }
@@ -75,7 +87,7 @@ function nearbySpeech(cueData, start, end, fps) {
   let payoff = false;
   let promotions = 0;
   let crossing = 0;
-  let answer = false;
+  let answer = 0;
   let question = false;
   let opening = null;
   let closing = null;
@@ -93,7 +105,9 @@ function nearbySpeech(cueData, start, end, fps) {
     evidence ||= cue.evidence;
     payoff ||= cue.payoff;
     if (cue.promotion) promotions += right - left;
-    answer ||= cue.answer || (question && !cue.endsQuestion && (cue.evidence || cue.payoff || cue.ending === 1));
+    if (cue.start >= start - .07 * fps && cue.end <= end + .07 * fps) {
+      answer = Math.max(answer,cue.answer,...cue.repliesTo.filter(item => item.start >= start - .07 * fps).map(item => item.link));
+    }
     question ||= cue.question;
   }
   return {first,last,speech,evidence,payoff,promotions,crossing,answer,question,opening,closing};
@@ -140,32 +154,18 @@ function bestIntervals(candidates, count, scores) {
   return result.reverse();
 }
 
-function topicTokens(text) {
-  return (text.toLocaleLowerCase("ko").match(/[\p{L}\p{N}]{2,}/gu) || []).flatMap(word => {
-    if (stopwords.has(word)) return [];
-    const stem = word.replace(/(?<=[가-힣]{2})(?:에서|으로|에게|까지|부터|은|는|이|가|을|를|도|의)$/u, "");
-    return stem.length > 1 && !stopwords.has(stem) ? [stem] : [];
-  });
-}
-
 function preferDistinct(candidates, selected, cueData, count) {
   if (selected.length < 2 || !cueData.cues.length) return selected;
-  const cueTopics = cueData.cues.map(cue => topicTokens(cue.text));
+  const topicsIndex = createHighlightTopicIndex(cueData.cues);
   const candidateTopics = new Map();
   function topics(candidate) {
     if (!candidateTopics.has(candidate)) {
-      candidateTopics.set(candidate, new Set(cueTopics.slice(candidate.first,candidate.last).flat()));
+      candidateTopics.set(candidate,topicsIndex.range(candidate.first,candidate.last));
     }
     return candidateTopics.get(candidate);
   }
   function similarity(left, right) {
-    const a = topics(left);
-    const b = topics(right);
-    if (Math.min(a.size,b.size) < 4) return 0;
-    const shared = [...a].reduce((sum,term) => sum + Number(b.has(term)),0);
-    const union = a.size + b.size - shared;
-    const containment = shared / Math.min(a.size,b.size);
-    const overlap = Math.max(shared / union, containment >= .76 ? containment * .95 : 0);
+    const overlap = topicsIndex.similarity(topics(left),topics(right));
     return Math.max(0,overlap - .42) * 8;
   }
   function diversityScore(group) {
@@ -262,11 +262,11 @@ export function selectHighlights({duration, count, minDuration, maxDuration, cue
       + coverage * 2.15 - crossing * 1.75 - Math.min(3,lead + tail) * .62
       + (opening?.hook ? 1.35 : 0) - (opening?.dependent ? 1.25 : 0) - (opening?.promotion ? 2.1 : 0)
       + (evidence ? .55 : 0) + (payoff ? .85 : 0) + (completed ? 1.25 : 0)
-      + (answer ? 1.45 : question ? -.85 : 0) - (closing?.ending === -1 ? .85 : 0)
+      + (answer === 2 ? 1.45 : answer ? .85 : question ? -.85 : 0) - (closing?.ending === -1 ? .85 : 0)
       - promotions / length * 4 - (closing?.promotion ? 2.7 : 0);
     const reason = answer ? "question-and-answer" : completed ? "completed-thought" : opening ? "transcript-context"
       : activityScore > .1 ? "active-moment" : "bounded-fallback";
-    candidates.push({start,end,first,last,score,reason});
+    candidates.push({start,end,first,last,score,reason,answer});
   }
   for (const [start,end] of baseline) add(start,end);
   for (const start of selectStartAnchors(starts,maxStart)) {
@@ -286,7 +286,7 @@ export function selectHighlights({duration, count, minDuration, maxDuration, cue
   const initial = bestIntervals(candidates,available,candidates.map(item => item.score));
   const selected = preferDistinct(candidates,initial,speech,available);
   return {windows:selected.map(({start,end}) => [start / fps,end / fps]),mode,details:selected.map(item => ({
-    score:item.score,reason:item.reason,excerpt:speech.cues.slice(item.first,item.last)
+    score:item.score,reason:item.reason,answerEvidence:item.answer,excerpt:speech.cues.slice(item.first,item.last)
       .filter(cue => cue.end > item.start && cue.start < item.end).map(cue => cue.text).join(" ").slice(0,180),
   }))};
 }

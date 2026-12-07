@@ -13,6 +13,23 @@ const MAX_CUES = 700;
 const MIN_RECHECK_SECONDS = .5;
 const MAX_RECHECK_SECONDS = 12;
 const profiles = {precise:"정밀 초안", quality:"표준 초안", fast:"빠른 초안"};
+const backends = {wasm:"CPU",webgpu:"WebGPU"};
+const cutRisks = {
+  "speech-crosses-cut":"말하던 중에 화면이 잘릴 수 있어요.",
+  "needs-prior-context":"앞 문장을 들어야 이 발화의 대상이나 이유를 알 수 있어요.",
+  "answer-not-confirmed":"클립 끝의 질문에 답이 이어지는지 확인하세요.",
+  "exception-or-correction-nearby":"컷 뒤에 예외·조건·정정이 나올 수 있어요.",
+  "attribution-uncertain":"발언의 화자나 인용 대상을 원음으로 확인하세요.",
+  "unverified-attribution":"발언의 화자나 인용 대상을 원음으로 확인하세요.",
+  "meaning-incomplete":"결론이나 필요한 문맥이 클립 안에 있는지 확인하세요.",
+};
+const contextStates = {
+  "not-needed":"문맥 모델에 보낼 후보가 없었어요.",
+  unavailable:"문맥 모델을 사용할 수 없었어요. 이 단계에서 확인되지 않은 후보는 제안으로 남겨요.",
+  timeout:"문맥 검사 제한 시간에 도달했어요.",
+  cancelled:"문맥 검사를 중단했어요.",
+};
+const reviewNumber = new Intl.NumberFormat("ko-KR",{maximumFractionDigits:1});
 const headlineReasons = {
   "no-audio":"음성 트랙이 없어 자동 제목을 만들지 못했어요. 제목을 직접 입력할 수 있어요.",
   "asr-unavailable":"음성을 읽지 못했어요. 자막을 다시 인식하거나 SRT를 가져와 제목을 다시 제안받으세요.",
@@ -219,6 +236,40 @@ function updateManualCue(cue, key, value) {
   cue.timing = "manual";
 }
 
+function sameCaptionText(left,right) {
+  const normalize = value => String(value ?? "").trim().replace(/\s+/gu," ");
+  return normalize(left) === normalize(right);
+}
+
+function overlapsCaption(left,right) {
+  return Number.isFinite(left.start) && Number.isFinite(left.end) &&
+    left.start < right.end - TIME_EPSILON && left.end > right.start + TIME_EPSILON;
+}
+
+export function captionReviewVariants(clip,cue) {
+  if (cue.reviewVariants && cue.reviewVariantRange?.start === cue.start && cue.reviewVariantRange?.end === cue.end) {
+    return cue.reviewVariants;
+  }
+  const variants = [];
+  const approved = (clip.previousApprovedCues || []).filter(previous => overlapsCaption(previous,cue));
+  const alternatives = (cue.retranscriptionAlternatives || []).filter(candidate => overlapsCaption(candidate,cue));
+  if (cue.retainedUserEdit && alternatives.length === 1 && !sameCaptionText(cue.text,alternatives[0].text)) {
+    variants.push({kind:"previous",text:cue.text},{kind:"asr",text:alternatives[0].text});
+  } else if (approved.length === 1 && !clip.cues.some(other => other !== cue && overlapsCaption(other,approved[0])) &&
+    !sameCaptionText(cue.text,approved[0].text)) {
+    variants.push({kind:"previous",text:approved[0].text},{kind:"asr",text:cue.text});
+  }
+  const refinement = cue.refinementCandidate;
+  const refinementCoversCue = !Number.isFinite(refinement?.sourceStart) || !Number.isFinite(refinement?.sourceEnd) ||
+    overlapsCaption({start:refinement.sourceStart,end:refinement.sourceEnd},{start:clip.start + cue.start,end:clip.start + cue.end});
+  if (refinement?.mayApply === true && typeof refinement.text === "string" && refinement.text.trim() &&
+    refinementCoversCue && !sameCaptionText(refinement.text,cue.text) && !variants.some(item => sameCaptionText(item.text,refinement.text))) {
+    if (!variants.length) variants.push({kind:"asr",text:cue.text});
+    variants.push({kind:"refinement",text:refinement.text});
+  }
+  return variants;
+}
+
 export function createCaptionReview(dialog, file, draft, onFinalize, onSave, requestedProfile, onRecheck,
   {onSuggestHeadline,onRetryCaptions} = {}) {
   const eventScope = new AbortController();
@@ -267,6 +318,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   }
   let index = 0;
   let replayEnd = null;
+  let boundaryPlayback = null;
   let frame = 0;
   let finalizing = false;
   let importing = false;
@@ -300,24 +352,26 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     return ui.video.currentTime - (videoStart + current().start);
   }
 
-  function updatePlayhead(time) {
+  function updatePlayhead(time,previewTime = time) {
     const label = timeCode(time);
     ui.seek.value = time;
     if (ui["seek-time"].textContent !== label) {
       ui["seek-time"].textContent = label;
       ui.seek.setAttribute("aria-valuetext", label);
     }
-    showCaption(time);
+    showCaption(previewTime);
   }
 
   function seekTo(seconds) {
+    clearBoundaryPlayback();
     const time = clipTime(seconds);
     if (ui.video.readyState > 0) ui.video.currentTime = videoStart + current().start + time;
     updatePlayhead(time);
   }
 
   function showCaption(time) {
-    const active = current().cues.find(cue => time >= cue.start && time < cue.end && cue.text.trim());
+    const inClip = time >= 0 && time <= clipDuration(current());
+    const active = inClip && current().cues.find(cue => time >= cue.start && time < cue.end && cue.text.trim());
     const text = active?.text ?? "";
     if (paintPortrait) {
       if (ui.video.readyState < 2 || ui.video.seeking) return;
@@ -334,7 +388,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
           }
         }
       }
-      const title = current().title || "";
+      const title = inClip ? current().title || "" : "";
       if (lastPaint?.index === index && lastPaint.key === key && lastPaint.title === title &&
           (ui.video.paused ? time === lastPaint.time : Math.abs(time - lastPaint.time) < FRAME_SECONDS)) return;
       paintPortrait(ui.video,previewCaption,time,title);
@@ -351,6 +405,16 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   function updateTime() {
     const elapsed = playbackTime();
     const duration = clipDuration(current());
+    if (boundaryPlayback) {
+      if (!ui.video.seeking && (elapsed >= boundaryPlayback.end - TIME_EPSILON || elapsed < boundaryPlayback.start - .12)) {
+        const {position} = boundaryPlayback;
+        ui.video.pause();
+        seekTo(position);
+      } else {
+        updatePlayhead(clipTime(elapsed),elapsed);
+      }
+      return;
+    }
     if (elapsed < -.001 || elapsed > duration + .001) {
       replayEnd = null;
       ui.video.pause();
@@ -369,16 +433,67 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     if (!ui.video.paused) frame = requestAnimationFrame(updateWhilePlaying);
   }
 
-  async function replay(cue) {
-    if (!validCueTime(cue, clipDuration(current()))) return;
-    replayEnd = Math.min(clipDuration(current()), cue.end + .35);
-    seekTo(Math.max(0, cue.start - .35));
+  async function playReviewAudio() {
     try {
       await ui.video.play();
     } catch {
+      clearBoundaryPlayback();
       ui["preview-error"].textContent = "이 브라우저에서 원본 영상을 재생하지 못했어요.";
       ui["preview-error"].hidden = false;
     }
+  }
+
+  async function replay(cue,padding = .35) {
+    if (!validCueTime(cue, clipDuration(current()))) return;
+    replayEnd = Math.min(clipDuration(current()), cue.end + padding);
+    seekTo(Math.max(0,cue.start - padding));
+    await playReviewAudio();
+  }
+
+  function clearBoundaryPlayback() {
+    if (!boundaryPlayback) return;
+    const focused = document.activeElement === ui["stop-cut-listen"];
+    const edge = boundaryPlayback.position === 0 ? "start" : "end";
+    boundaryPlayback = null;
+    ui["cut-listen-status"].hidden = true;
+    ui["stop-cut-listen"].hidden = true;
+    for (const {timingButtons} of rows) for (const button of timingButtons) button.disabled = ui.video.readyState === 0 || finalizing || importing;
+    if (focused) ui[`listen-cut-${edge}`].focus();
+  }
+
+  async function listenAcrossBoundary(edge) {
+    const clip = current();
+    const sourceTime = edge === "start" ? clip.start : clip.end;
+    const from = Math.max(0,sourceTime - 2);
+    const until = Math.min(draft.source.duration,sourceTime + 2);
+    if (ui.video.readyState === 0 || !(until > from)) return;
+    replayEnd = null;
+    boundaryPlayback = {start:from - clip.start,end:until - clip.start,position:sourceTime - clip.start};
+    ui["cut-listen-status"].textContent = `확인 범위 원본 ${timeCode(from)} – ${timeCode(until)} · 컷 ${timeCode(sourceTime)}`;
+    ui["cut-listen-status"].hidden = false;
+    ui["stop-cut-listen"].hidden = false;
+    for (const {timingButtons} of rows) for (const button of timingButtons) button.disabled = true;
+    ui.video.currentTime = videoStart + from;
+    await playReviewAudio();
+  }
+
+  function renderSelectionEvidence(clip) {
+    if (!ui["selection-evidence"]) return;
+    const evidence = clip.selectionEvidence;
+    const risks = [...new Set((evidence?.riskCodes || []).map(code => cutRisks[code]).filter(Boolean))];
+    const summary = evidence?.evidenceLevel === "activity-only" ? "장면과 소리의 변화로 후보를 골랐어요. 앞뒤 발화가 이어지는지 확인하세요."
+      : evidence?.evidenceLevel === "speech-heuristics" ? "대사와 장면의 단서를 함께 사용해 구간을 골랐어요."
+      : evidence?.evidenceLevel ? "대사와 앞뒤 문맥을 비교해 구간을 골랐어요."
+      : "원본에서 클립의 시작과 끝을 확인할 수 있어요.";
+    ui["selection-evidence"].hidden = !Number.isFinite(draft.source?.duration);
+    const coverage = evidence?.contextCoverage;
+    const checked = Number.isFinite(coverage?.sourceStart) && Number.isFinite(coverage?.sourceEnd)
+      ? ` 앞뒤 대사를 확인한 원본 범위는 ${timeCode(coverage.sourceStart)} – ${timeCode(coverage.sourceEnd)}예요.` : "";
+    ui["selection-evidence-summary"].textContent = summary + checked;
+    ui["selection-risks"].hidden = !risks.length;
+    ui["selection-risks"].replaceChildren(...risks.map(risk => makeElement("li","",risk)));
+    ui["listen-cut-start"].disabled = ui.video.readyState === 0 || finalizing;
+    ui["listen-cut-end"].disabled = ui.video.readyState === 0 || finalizing;
   }
 
   function drawWaveform() {
@@ -411,7 +526,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       error.textContent = problem;
       error.hidden = !problem;
       text.setAttribute("aria-invalid", String(Boolean(problem)));
-      for (const button of timingButtons) button.disabled = ui.video.readyState === 0 || finalizing || importing;
+      for (const button of timingButtons) button.disabled = ui.video.readyState === 0 || finalizing || importing || Boolean(boundaryPlayback);
       updateRecheck();
     }
     if (hasSyncControls) {
@@ -423,6 +538,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     }
     if (hasHeadlineControls) headline.listen.disabled = ui.video.readyState === 0 || finalizing;
     if (hasHeadlineWorkflow) updateHeadlineApproval(clip);
+    renderSelectionEvidence(clip);
     renderRecognition(clip);
     ui.approve.checked = Boolean(clip.reviewed);
     ui.approve.disabled = Boolean(issues.size) || finalizing || importing;
@@ -490,7 +606,13 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     const text = typeof evidence?.text === "string" ? evidence.text.trim() : "";
     headline.source.textContent = text;
     headline.evidence.hidden = !text;
-    headline.listen.hidden = !text || !validCueTime(headlineEvidenceTime(evidence,clip), clipDuration(clip));
+    const range = headlineEvidenceTime(evidence,clip);
+    headline.listen.hidden = !text || !validCueTime(range,clipDuration(clip));
+    if (ui["headline-evidence-time"]) {
+      ui["headline-evidence-time"].hidden = headline.listen.hidden;
+      ui["headline-evidence-time"].textContent = headline.listen.hidden ? "" :
+        `원본 ${timeCode(clip.start + range.start)} – ${timeCode(clip.start + range.end)}`;
+    }
     if (hasHeadlineWorkflow) {
       titleControls.choice.value = state.mode === "disabled" ? "none" : state.mode;
       headline.input.disabled = state.mode === "none" || state.mode === "disabled";
@@ -628,14 +750,17 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     sync.step.focus();
   }
 
-  function editCue(cue, key, value, preserveContextTiming = false, priorTiming) {
+  function editCue(cue, key, value, preserveContextTiming = false, priorTiming, reason) {
     const previous = cue[key];
     const clip = current();
     const baselineIndex = preserveContextTiming ? clip.originalCues?.findIndex(item =>
       item.id === cue.id && item.text === cue.text && item.start === cue.start && item.end === cue.end) ?? -1 : -1;
     const restoration = priorTiming?.text === value && priorTiming.start === cue.start && priorTiming.end === cue.end;
-    const timing = restoration ? priorTiming.timing : cue.timing;
-    const words = key === "text" && reconcileCaptionWords ? reconcileCaptionWords(restoration ? priorTiming : cue,value)
+    const matchingBaseline = key === "text" && clip.originalCues?.find(item => item.id === cue.id &&
+      item.start === cue.start && item.end === cue.end && sameCaptionText(item.text,value));
+    const timingSource = restoration ? priorTiming : matchingBaseline || cue;
+    const timing = timingSource.timing;
+    const words = key === "text" && reconcileCaptionWords ? reconcileCaptionWords(timingSource,value)
       : baselineIndex >= 0 ? contextualCaptionWords(restoration ? priorTiming : cue,value) : [];
     updateManualCue(cue, key, value);
     if (previous !== cue[key]) {
@@ -648,7 +773,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
         }
       }
       markChanged(clip);
-      noteCueChange(clip,{reason:restoration ? "undo-correction" : preserveContextTiming ? "apply-correction" : `edit-${key}`,
+      noteCueChange(clip,{reason:reason ?? (restoration ? "undo-correction" : preserveContextTiming ? "apply-correction" : `edit-${key}`),
         cueId:cue.id,segmentIds:cue.segmentIds,before:previous,after:value});
       if (rechecking?.cue !== cue) recheckMessages.delete(cue);
     }
@@ -883,6 +1008,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     const relevant = windows.filter(window => window.id === clip.id || clip.retryWindowIds?.includes(window.id) ||
       (window.from ?? window.start) < clip.end && (window.until ?? window.end) > clip.start);
     const activeProfiles = [...new Set(relevant.map(window => window.provenance?.actualProfile).filter(Boolean))];
+    const activeBackends = [...new Set(relevant.map(window => backends[window.provenance?.backend]).filter(Boolean))];
     const requestedProfile = draft.recognition?.selectedProfile;
     const coverage = draft.recognition?.coverage;
     const pieces = [];
@@ -895,16 +1021,155 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
         ? `요청한 ${profiles[requestedProfile] || requestedProfile} 대신 사용한 초안: ${modelLabels}`
         : `기기 내 음성 인식 ${modelLabels}`);
     }
+    if (activeBackends.length) pieces.push(activeBackends.join(", "));
+    if (draft.settings?.asrBackend === "webgpu" && activeProfiles.length === 1 && activeProfiles[0] === "precise" &&
+      activeBackends.length === 1 && activeBackends[0] === "CPU") {
+      pieces.push("같은 정밀 모델을 CPU에서 실행했어요");
+    }
     if (Number.isFinite(coverage?.percent) && coverage.totalWindows > 0) {
       pieces.push(`원본 음성 분석 범위 ${coverage.percent}%`);
     }
     const progress = recognitionFeedback.get(clip);
     if (progress) pieces.unshift(progress);
-    ui["recognition-info"].hidden = !pieces.length;
+    const diagnostics = recognitionDetails(relevant);
+    ui["recognition-info"].hidden = !pieces.length && !diagnostics.length;
     ui["recognition-status"].textContent = pieces.join(" · ");
-    ui["recognition-retry"].hidden = !clip.retryWindowIds?.length || typeof onRetryCaptions !== "function";
-    ui["recognition-retry"].disabled = Boolean(retryingCaptions || rechecking || requestingHeadline) || finalizing || saving || importing;
+    const retryAvailable = Boolean(clip.retryWindowIds?.length) && typeof onRetryCaptions === "function";
+    const retryBusy = Boolean(retryingCaptions || rechecking || requestingHeadline) || finalizing || saving || importing;
+    ui["recognition-retry"].hidden = !retryAvailable;
+    ui["recognition-retry"].disabled = retryBusy || clip.reviewed;
+    if (ui["recognition-profile-wrap"]) {
+      ui["recognition-profile-wrap"].hidden = !retryAvailable;
+      ui["recognition-profile"].disabled = retryBusy || clip.reviewed;
+    }
     ui["recognition-cancel"].hidden = retryingCaptions?.clip !== clip;
+    if (ui.diagnostics) {
+      ui.diagnostics.hidden = !diagnostics.length;
+      ui["diagnostic-list"].replaceChildren(...diagnostics.map(item => makeElement("li","",item)));
+    }
+  }
+
+  function timingEvidence(cue) {
+    const panel = makeElement("details","review-word-evidence");
+    const summary = makeElement("summary");
+    const wordsList = makeElement("ul","review-word-list");
+    const pending = makeElement("p","input-note","확인된 단어 시각이 없어요. 위에서 자막 구간 전체를 들으며 시작과 끝을 확인하세요.");
+    const confirm = makeElement("input");
+    confirm.type = "checkbox";
+    const label = labeledInput(" 원음으로 자막 시작과 끝을 확인했어요.",confirm);
+    label.className = "check-label";
+    label.prepend(confirm);
+    panel.append(summary,wordsList,pending,label);
+
+    function refresh() {
+      const timed = (cue.words || []).filter(word => isConfirmedCaptionWord?.(word) &&
+        word.start >= cue.start - TIME_EPSILON && word.end <= cue.end + TIME_EPSILON);
+      const count = cue.text.trim() ? cue.text.trim().split(/\s+/u).length : 0;
+      summary.textContent = `단어 시각 · ${timed.length}/${count}개에 근거 있음`;
+      pending.hidden = timed.length > 0;
+      const check = cue.timingReview;
+      confirm.checked = Boolean(check && check.checked && check.text === cue.text && check.start === cue.start && check.end === cue.end);
+      confirm.disabled = !count || !validCueTime(cue,clipDuration(current()));
+      if (!panel.open) return;
+      wordsList.replaceChildren(...(cue.words || []).map(word => {
+        const item = makeElement("li");
+        const span = makeElement("strong","",word.text);
+        const source = word.origin === "forced-aligner" ? "강제 정렬" : word.timing === "manual" || word.origin === "editor"
+          ? "직접 확인한 시각" : "음성 인식 모델 시각";
+        const supported = timed.includes(word);
+        const time = supported ? `${timeCode(word.start)} – ${timeCode(word.end)} · ${source}`
+          : word.alignmentState === "invalidated" ? "문구 수정으로 시각 근거를 다시 확인해야 해요" : "단어별 시각 근거 없음";
+        item.append(span,makeElement("span","input-note",time));
+        if (supported && validCueTime(word,clipDuration(current()))) {
+          const listen = makeElement("button","text-button","듣기");
+          listen.type = "button";
+          listen.setAttribute("aria-label",`${word.text} 단어 듣기`);
+          listen.addEventListener("click",() => { void replay(word,.12); });
+          item.append(listen);
+        }
+        return item;
+      }));
+    }
+    on(panel,"toggle",refresh);
+    on(confirm,"change",() => {
+      cue.timingReview = confirm.checked ? {checked:true,start:cue.start,end:cue.end,text:cue.text} : null;
+      noteDraftChange();
+    });
+    refresh();
+    return {panel,refresh};
+  }
+
+  function variantEvidence(clip,cue,input,onChange) {
+    const versions = captionReviewVariants(clip,cue);
+    if (!versions.length) return null;
+    const labels = {previous:"이전 승인 문구",asr:"새 인식 문구",refinement:"앞뒤 발화를 다시 읽은 문구"};
+    const range = {start:cue.start,end:cue.end};
+    const panel = makeElement("details","review-variant");
+    panel.append(makeElement("summary","","자막 문구 비교·선택"),
+      makeElement("p","input-note","문구만 바꾸며 현재 시작과 끝은 유지해요. 바뀐 문구는 다시 확인하세요."));
+    const numberLists = versions.map(({text}) => (text.match(/\d+(?:[.,]\d+)*(?:%p?|원|개|명|년|월|일|번|초|분|배)?/gu) || []).join(" "));
+    const hasNegation = versions.map(({text}) => /(?:아니|않|없|못|금지)/u.test(text));
+    if (new Set(numberLists).size > 1 || new Set(hasNegation).size > 1) {
+      panel.append(makeElement("p","input-note review-flag","후보의 숫자나 부정 표현이 달라요. 적용하기 전에 원음을 들어 확인하세요."));
+    }
+    const buttons = versions.map(version => {
+      const group = makeElement("div");
+      const action = makeElement("button","text-button");
+      action.type = "button";
+      group.append(makeElement("p","input-note",`${labels[version.kind]} · ${version.text}`),action);
+      panel.append(group);
+      on(action,"click",() => {
+        if (cue.start !== range.start || cue.end !== range.end || sameCaptionText(cue.text,version.text)) return;
+        cue.reviewVariants = structuredClone(versions);
+        cue.reviewVariantRange = range;
+        input.value = version.text;
+        editCue(cue,"text",version.text,false,undefined,`choose-${version.kind}-text`);
+        onChange();
+        refresh();
+      });
+      return {action,version};
+    });
+    function refresh() {
+      panel.hidden = cue.start !== range.start || cue.end !== range.end;
+      for (const {action,version} of buttons) {
+        const current = sameCaptionText(cue.text,version.text);
+        action.disabled = current;
+        action.textContent = current ? `${labels[version.kind]} 사용 중` : `${labels[version.kind]} 사용`;
+      }
+    }
+    refresh();
+    return {panel,refresh};
+  }
+
+  function recognitionDetails(windows) {
+    const lines = [];
+    const counts = Object.fromEntries(["succeeded","no-speech","uncertain","failed","blocked","cancelled"].map(status =>
+      [status,windows.filter(window => window.status === status).length]));
+    if (windows.length) {
+      const holds = (counts.uncertain || 0) + (counts.failed || 0) + (counts.blocked || 0) + (counts.cancelled || 0);
+      lines.push(`${windows.length}개 인식 구간 · 자막 생성 ${counts.succeeded}개 · 발화 없음 ${counts["no-speech"]}개 · 재검토 ${holds}개`);
+    }
+    const refinement = draft.recognition?.refinement;
+    if (refinement?.windows?.length) {
+      const finished = refinement.windows.filter(window => ["succeeded","no-speech"].includes(window.status)).length;
+      lines.push(`자막 원음을 다시 확인한 구간 ${finished}/${refinement.windows.length}개`);
+    }
+    if (refinement?.state === "unavailable" || refinement?.status === "unavailable") lines.push("일부 자막을 다시 듣는 단계를 실행하지 못했어요.");
+    const checker = draft.contextRanking;
+    if (checker && contextStates[checker.state]) lines.push(contextStates[checker.state]);
+    if (checker?.eligible) lines.push(`문맥 모델에서 자막 후보 ${checker.eligible}개 중 ${checker.evaluated ?? 0}개 비교`);
+    for (const [key,name] of [["selection","구간 탐색"],["clips","자막 인식"],["refinement","원음 재확인"]]) {
+      const metrics = draft.recognition?.[key]?.metrics;
+      if (!metrics) continue;
+      const pieces = [];
+      if (Number.isFinite(metrics.wallMs)) pieces.push(`경과 ${reviewNumber.format(metrics.wallMs / 1000)}초`);
+      if (Number.isFinite(metrics.pcmReadMs)) pieces.push(`원본 읽기 ${reviewNumber.format(metrics.pcmReadMs / 1000)}초`);
+      if (Number.isFinite(metrics.attemptedAudioSeconds)) pieces.push(`인식 시도한 원음 ${reviewNumber.format(metrics.attemptedAudioSeconds)}초`);
+      if (Number.isFinite(metrics.cacheHits) && metrics.cacheHits > 0) pieces.push(`이전 인식 ${metrics.cacheHits}개 재사용`);
+      if (Number.isFinite(metrics.processingRtf)) pieces.push(`처리 시간/원음 길이 ${reviewNumber.format(metrics.processingRtf)}배 (다운로드·재시도 포함)`);
+      if (pieces.length) lines.push(`${name} · ${pieces.join(" · ")}`);
+    }
+    return lines;
   }
 
   async function retryCaptions() {
@@ -913,12 +1178,14 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       rechecking || requestingHeadline || finalizing || saving || importing) return;
     const controller = new AbortController();
     const baseline = revision;
+    const profile = ui["recognition-profile"]?.value;
     retryingCaptions = {clip,controller};
     recognitionFeedback.set(clip,"이 구간을 다시 인식하고 있어요.");
     approvalState();
     try {
       const snapshot = structuredClone(draft);
       const next = await onRetryCaptions(snapshot,snapshot.clips.find(item => item.id === clip.id),{
+        ...(profile ? {profile} : {}),
         signal:controller.signal,onProgress(stage,percent) {
           if (controller.signal.aborted) return;
           const value = typeof stage === "object" ? stage.progress : percent;
@@ -1003,7 +1270,10 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       input.step = "any";
       input.value = roundedSeconds(cue[key]);
       input.setAttribute("aria-label", `자막 ${rowIndex + 1} ${label}`);
-      on(input, "input", () => editCue(cue, key, input.valueAsNumber));
+      on(input, "input", () => {
+        editCue(cue,key,input.valueAsNumber);
+        updateOriginal();
+      });
       const labeled = labeledInput(label, input);
       if (!hasSyncControls) {
         times.append(labeled);
@@ -1017,10 +1287,12 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       times.append(field);
       timingButtons.push(usePlayhead);
       on(usePlayhead, "click", () => {
+        if (boundaryPlayback) return;
         ui.video.pause();
         const time = roundedSeconds(clipTime(playbackTime()));
         editCue(cue, key, time);
         input.value = time;
+        updateOriginal();
       });
     }
     const text = makeElement("textarea");
@@ -1036,18 +1308,21 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     orthography.textContent = surfaceEdits.length ? `표기 교정 · ${surfaceEdits.join(", ")}` : "";
     const priorEdit = makeElement("p","input-note review-original");
     priorEdit.hidden = !cue.retainedUserEdit;
-    if (cue.retainedUserEdit) {
-      priorEdit.textContent = ["이전에 직접 고친 자막을 유지했어요.",
-        ...(cue.retranscriptionAlternatives || []).map(alternative => `새 인식 참고: ${alternative.text}`)].join(" · ");
-    }
+    if (cue.retainedUserEdit) priorEdit.textContent = "이전에 직접 고친 자막에서 시작했어요.";
     const flag = makeElement("p", "input-note review-flag");
     function updateTimingFlag() {
       const warnings = [...(cue.flags || [])];
       if (cue.timing === "estimated") warnings.push("타임코드를 추정했어요. 원본을 들어 확인하세요.");
       if (cue.timing === "partial") warnings.push("일부 단어의 시각만 확인됐어요. 나머지는 원본을 들어 확인하세요.");
+      if (cue.refinementCandidate?.mayApply === false) warnings.push("다시 인식한 문구와 원래 자막 구간을 일치시키기 어려워 초안을 유지했어요.");
       flag.textContent = warnings.join(" · ");
       flag.hidden = !warnings.length;
     }
+    const timingDetails = timingEvidence(cue);
+    const variants = variantEvidence(current(),cue,text,() => {
+      updateOriginal();
+      corrections?.refresh();
+    });
     function updateOriginal() {
       const hasChange = cue.originalText && cue.originalText !== cue.text;
       original.hidden = !hasChange;
@@ -1058,17 +1333,21 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
       context.textContent = applied ? `문맥 교정 · ${applied.reason}` : "";
       const previous = (current().previousApprovedCues || []).filter(item => item.end > cue.start && item.start < cue.end)
         .map(item => item.text.trim()).join(" ");
-      const changed = Boolean(previous && previous !== cue.text.trim());
+      const changed = Boolean(previous && !sameCaptionText(previous,cue.text));
       previousApproved.hidden = !changed;
       previousApproved.textContent = changed ? `이전 승인 자막 · ${previous}` : "";
+      updateTimingFlag();
+      timingDetails.refresh();
+      variants?.refresh();
     }
     updateOriginal();
-    updateTimingFlag();
     const error = makeElement("p", "review-cue-error");
     error.hidden = true;
     error.id = `review-cue-error-${rowIndex}`;
     text.setAttribute("aria-describedby", error.id);
-    row.append(meta, times, text, orthography, original, previousApproved, context, priorEdit, flag, recheckStatus, error);
+    row.append(meta,times,text,orthography,original,previousApproved,context,priorEdit,flag,timingDetails.panel);
+    if (variants) row.append(variants.panel);
+    row.append(recheckStatus,error);
     let corrections;
     function updateCorrections(open = false) {
       const shouldOpen = open || corrections?.panel.open;
@@ -1083,7 +1362,6 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     on(text, "input", () => {
       editCue(cue, "text", text.value);
       updateOriginal();
-      updateTimingFlag();
       corrections?.refresh();
     });
     on(replayButton, "click", () => replay(cue));
@@ -1142,6 +1420,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     replayEnd = null;
     ui.video.pause();
     const clip = current();
+    if (ui["recognition-profile"]) ui["recognition-profile"].value = "";
     const actualProfile = clip.captionProfile || draft.captionProfile;
     const profileLabel = actualProfile === "imported" ? "자막 출처 · 원본 SRT"
       : actualProfile === "unavailable" ? "음성 인식을 완료하지 못했어요."
@@ -1334,6 +1613,15 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   }
   if (ui["recognition-retry"]) on(ui["recognition-retry"],"click",retryCaptions);
   if (ui["recognition-cancel"]) on(ui["recognition-cancel"],"click",() => retryingCaptions?.controller.abort());
+  if (ui["selection-evidence"]) {
+    on(ui["listen-cut-start"],"click",() => { void listenAcrossBoundary("start"); });
+    on(ui["listen-cut-end"],"click",() => { void listenAcrossBoundary("end"); });
+    on(ui["stop-cut-listen"],"click",() => {
+      const position = boundaryPlayback?.position ?? 0;
+      ui.video.pause();
+      seekTo(position);
+    });
+  }
   if (ui["previous-cue-panel"]) on(ui["previous-cue-panel"],"toggle",renderPreviousCues);
   if (hasSyncControls) {
     sync.step.value = "0.1";
@@ -1410,7 +1698,7 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
   on(ui.video, "play", () => {
     if (paintPortrait) ui["toggle-playback"].textContent = "일시정지";
     const elapsed = playbackTime();
-    if (elapsed < -.001 || elapsed >= clipDuration(current())) seekTo(0);
+    if (!boundaryPlayback && (elapsed < -.001 || elapsed >= clipDuration(current()))) seekTo(0);
     window.cancelAnimationFrame(frame);
     updateWhilePlaying();
   });
@@ -1420,6 +1708,9 @@ export function createCaptionReview(dialog, file, draft, onFinalize, onSave, req
     window.cancelAnimationFrame(frame);
   });
   on(ui.video, "seeked", updateTime);
+  on(ui.video,"ended",() => {
+    if (boundaryPlayback) seekTo(boundaryPlayback.position);
+  });
   on(ui.video, "error", () => {
     if (paintPortrait) ui["toggle-playback"].disabled = true;
     ui["preview-error"].textContent = "이 브라우저에서 원본 영상을 재생하지 못했어요.";

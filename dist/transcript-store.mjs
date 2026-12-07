@@ -1,4 +1,5 @@
 import {createTranscriptDocument, ensureTranscriptView} from "./transcript-model.mjs";
+import {browserSourceKey} from "./source-identity.mjs";
 
 const databaseName = "shortcut-transcripts";
 const stores = ["rawWindows", "documents", "reviews"];
@@ -30,7 +31,7 @@ async function transact(store, mode, run) {
 
 export async function transcriptCacheKey(source, configuration) {
   const json = JSON.stringify([
-    source.fingerprint,source.selectedAudioTrack ?? null,configuration,
+    browserSourceKey(source),source.selectedAudioTrack ?? null,configuration,
   ]);
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(json)));
   return Array.from(bytes,value => value.toString(16).padStart(2,"0")).join("");
@@ -42,7 +43,7 @@ export async function saveTranscriptWindow(cacheKey, result) {
     const key = [cacheKey,result.id];
     const request = store.get(key);
     request.onsuccess = () => {
-      if (!terminalWindow(request.result?.status) || terminalWindow(result.status)) store.put(result,key);
+      if (!terminalWindow(request.result?.status)) store.put(result,key);
     };
     return request;
   });

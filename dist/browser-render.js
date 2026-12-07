@@ -1,5 +1,6 @@
 import { prepareLocalShorts, renderDraftShorts, renderLocalShorts } from './hosted-media.mjs';
-export { sourceFingerprint as fingerprintBrowserSource, restoreSourceVideoStart } from './hosted-media.mjs';
+export { sourceFingerprint as fingerprintBrowserSource, restoreSourceVideoStart, verifyBrowserSource } from './hosted-media.mjs';
+export { browserSourceKey } from './source-identity.mjs';
 export { recheckLocalCaption as recheckBrowserCaption } from './hosted-media.mjs';
 export { retranscribeBrowserDraft, retryBrowserCaptions, suggestBrowserHeadline } from './hosted-media.mjs';
 

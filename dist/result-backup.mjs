@@ -9,10 +9,11 @@ const maxHeaderBytes = 8 * 1024 ** 2;
 const maxSrtBytes = 4 * 1024 ** 2;
 const maxClips = 20;
 const version = 1;
-const editableVersion = 2;
+const legacyEditableVersion = 2;
+const editableVersion = 3;
 const invalidBackup = "쇼트컷 백업 파일의 형식이나 데이터가 올바르지 않아요.";
 const resultFields = ["id", "name", "createdAt", "count", "warnings", "captions", "reviewed", "selection", "clips"];
-const clipFields = ["filename", "title", "start", "end", "duration", "width", "height", "files"];
+const clipFields = ["filename", "title", "headlineText", "start", "end", "duration", "width", "height", "files"];
 const assetNames = ["blob", "thumbnail", "srt"];
 const unsafeFilename = /[\\/:*?"<>|\p{Cc}\u202a-\u202e\u2066-\u2069]/u;
 const unsafeText = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
@@ -62,6 +63,10 @@ function clipMetadata(clip) {
     requireValue(isDisplayText(clip.title, 255));
     metadata.title = clip.title;
   }
+  if (clip.headlineText !== undefined) {
+    requireValue(isDisplayText(clip.headlineText,110));
+    metadata.headlineText = clip.headlineText;
+  }
   if (clip.start !== undefined || clip.end !== undefined) {
     requireValue(Number.isFinite(clip.start) && Number.isFinite(clip.end) && clip.start >= 0 && clip.end > clip.start);
     metadata.start = clip.start;
@@ -105,17 +110,18 @@ function resultMetadata(job) {
   return metadata;
 }
 
-const editFields = ["source","settings","revision","clips"];
-const editSourceFields = ["fingerprint","duration","videoStart","selectedAudioTrack"];
+const editFields = ["source","settings","revision","alignmentRevision","clips"];
+const editSourceFields = ["fingerprint","contentDigest","duration","videoStart","selectedAudioTrack"];
 const editSettingFields = ["preset","width","strictBounds","captionStyle","backgroundMusic","autoCaptions"];
 const editClipFields = ["id","start","end","title","headlineMode","clipRevision","usesTranscriptRevision","allowEmpty","cues"];
-const editCueFields = ["id","start","end","text","timing","words"];
+const editCueFields = ["id","start","end","text","timing","timingChecked","words"];
 const editWordFields = ["text","start","end","alignmentState"];
 
 function approvedEditMetadata(edit, clips) {
   requireFields(edit,editFields);
   const {source, settings, revision} = edit;
   requireFields(source,editSourceFields);
+  requireValue(source.contentDigest === undefined || typeof source.contentDigest === "string" && /^[a-f\d]{64}$/u.test(source.contentDigest));
   requireFields(settings,editSettingFields);
   requireValue(/^[a-f\d]{64}$/u.test(source.fingerprint ?? "") && Number.isFinite(source.duration) && source.duration > 0 &&
     (source.videoStart == null || Number.isFinite(source.videoStart)) && (source.selectedAudioTrack == null ||
@@ -133,6 +139,7 @@ function approvedEditMetadata(edit, clips) {
   const safeId = value => typeof value === "string" && /^[\w.:-]{1,256}$/u.test(value);
   const versionNumber = value => Number.isSafeInteger(value) && value >= 1;
   requireValue(versionNumber(revision) && Array.isArray(edit.clips) && edit.clips.length === clips.length);
+  requireValue(edit.alignmentRevision === undefined || Number.isSafeInteger(edit.alignmentRevision) && edit.alignmentRevision >= 0);
   for (const [index, clip] of edit.clips.entries()) {
     requireFields(clip,editClipFields);
     requireValue(safeId(clip.id) && clip.start === clips[index].start && clip.end === clips[index].end && clip.end <= source.duration + .000001 &&
@@ -145,6 +152,7 @@ function approvedEditMetadata(edit, clips) {
       requireValue(safeId(cue.id) && Number.isFinite(cue.start) && Number.isFinite(cue.end) && cue.start >= end - .000001 &&
         cue.end > cue.start && cue.end <= clip.end - clip.start + .000001 && isDisplayText(cue.text,2000) && cue.text.trim() &&
         ["manual","aligned","estimated","partial","model"].includes(cue.timing) && Array.isArray(cue.words) && cue.words.length <= 160);
+      requireValue(cue.timingChecked === undefined || cue.timingChecked === true);
       let wordEnd = cue.start;
       for (const word of cue.words) {
         requireFields(word, editWordFields);
@@ -171,10 +179,13 @@ function transferableEdit(draft, clips) {
       ...pick(draft.settings?.captionStyle,["position","font","size","style","highlight","accent"])},
     backgroundMusic:{enabled:false,track:"calm-keys",mode:"auto",volume:18,
       ...pick(draft.settings?.backgroundMusic,["enabled","track","mode","volume"])}};
-  const edit = {source:pick(draft.source,editSourceFields), settings, revision,clips:draft.clips.map(clip => ({
+  const edit = {source:pick(draft.source,editSourceFields), settings, revision,alignmentRevision:draft.transcriptRef?.alignmentRevision ?? 0,
+    clips:draft.clips.map(clip => ({
     ...pick(clip,editClipFields),headlineMode:clip.headlineMode ?? (clip.title ? "manual" : "none"),title:clip.title || "",
     clipRevision:clip.clipRevision ?? 1,usesTranscriptRevision:clip.usesTranscriptRevision ?? revision,allowEmpty:clip.allowEmpty === true,
-    cues:clip.cues.map(cue => ({...pick(cue,editCueFields),timing:cue.timing || "estimated",words:(cue.words ?? []).map(word => {
+    cues:clip.cues.map(cue => ({...pick(cue,editCueFields),timing:cue.timing || "estimated",
+      timingChecked:cue.timingReview?.checked && cue.timingReview.text === cue.text && cue.timingReview.start === cue.start &&
+        cue.timingReview.end === cue.end ? true : undefined,words:(cue.words ?? []).map(word => {
       const state = word.alignmentState ?? (word.timing === "manual" ? "manual" : "aligned");
       const valid = Number.isFinite(word.start) && Number.isFinite(word.end) && ["manual","aligned"].includes(state);
       return {text:word.text,alignmentState:valid ? state : state === "invalidated" ? "invalidated" : "estimated",
@@ -186,12 +197,14 @@ function transferableEdit(draft, clips) {
 
 function restoreEditableRevision(job, metadata) {
   const edit = approvedEditMetadata(metadata,job.clips);
-  const {source,settings,revision} = edit;
+  const {source,settings,revision,alignmentRevision = 0} = edit;
   return {schemaVersion:1,source,settings,warnings:job.warnings || [],selection:job.selection,
-    transcriptRef:{schemaVersion:2,timebase:"source-seconds",sourceId:source.fingerprint,
-      sourceRevision:`${source.fingerprint}:${source.selectedAudioTrack ?? "none"}`,transcriptRevision:revision,alignmentRevision:0},
+    transcriptRef:{schemaVersion:2,timebase:"source-seconds",sourceId:source.contentDigest ?? source.fingerprint,
+      sourceRevision:`${source.contentDigest ?? source.fingerprint}:${source.selectedAudioTrack ?? "none"}`,transcriptRevision:revision,alignmentRevision},
     clips:edit.clips.map(clip => {
-      const cues = clip.cues.map(cue => ({...cue,words:cue.words.map(word => ({...word,timing:word.alignmentState}))}));
+      const cues = clip.cues.map(({timingChecked,...cue}) => ({...cue,
+        ...(timingChecked ? {timingReview:{start:cue.start,end:cue.end,text:cue.text,checked:true}} : {}),
+        words:cue.words.map(word => ({...word,timing:word.alignmentState}))}));
       return {...clip,cues,originalCues:structuredClone(cues),captionTimebase:"clip-seconds",reviewed:true,
         audioStatus:cues.length ? "captioned" : "no-speech"};
     })};
@@ -275,6 +288,7 @@ export async function createResultBackup(job) {
     metadata.clips[index].files = files;
   }
   const edit = job.reviewed === true && job.editRevision ? transferableEdit(job.editRevision,metadata.clips) : null;
+  if (!edit) for (const clip of metadata.clips) delete clip.headlineText;
   const header = encoder.encode(JSON.stringify(edit ? {version:editableVersion,job:metadata,edit} : {version,job:metadata}));
   requireValue(header.length <= maxHeaderBytes);
   const prefix = new Uint8Array(prefixBytes);
@@ -302,11 +316,12 @@ export async function readResultBackup(file) {
   } catch {
     throw new Error(invalidBackup);
   }
-  if (![version,editableVersion].includes(header?.version)) throw new Error("지원하지 않는 쇼트컷 백업 버전이에요.");
-  requireFields(header, header.version === editableVersion ? ["version", "job", "edit"] : ["version", "job"]);
+  if (![version,legacyEditableVersion,editableVersion].includes(header?.version)) throw new Error("지원하지 않는 쇼트컷 백업 버전이에요.");
+  const hasEdit = header.version !== version;
+  requireFields(header, hasEdit ? ["version", "job", "edit"] : ["version", "job"]);
   requireFields(header.job, resultFields);
   const job = resultMetadata(header.job);
-  if (header.version === editableVersion) {
+  if (hasEdit) {
     requireValue(job.reviewed === true);
     job.editRevision = restoreEditableRevision(job,header.edit);
   }

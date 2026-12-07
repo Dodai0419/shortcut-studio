@@ -53,7 +53,9 @@ self.addEventListener("message",async ({data})=>{
   const provenance={actualModel:"qa-fixture-whisper",modelRevision:"frozen-test-only",backend:"wasm",dtype:"q8",
     actualProfile:profile,wordTiming:"partial",speechCoverage:.35};
   if (state.fail) return send("failed",{code:"asr-decode-failed",stage:"transcribing",shared:false,provenance});
-  const pieces=(purpose==="selection"?fixture.selection:state.window===1?fixture.first:fixture.second)
+  const clipStart=Number(/^caption:([0-9.]+)-/u.exec(windowId)?.[1] || 0);
+  const right=fixture.second.map(([start,end,...text])=>[start+Math.min(2.5,clipStart),end+Math.min(2.5,clipStart),...text]);
+  const pieces=(purpose==="selection"?fixture.selection:state.window===1?fixture.first:right)
     .filter(([,end])=>end<pcm.length/16000);
   send("result",{status:pieces.length?"succeeded":"no-speech",cues:pieces.map(segment),provenance});
 });
@@ -252,7 +254,7 @@ def run(site, work, launch_options, artifacts):
             assert final["recognition"]["clips"]["windows"][0]==first["recognition"]["clips"]["windows"][0]
             assert any("40%" in cue["text"] for cue in final["clips"][0]["cues"])
             assert final["clips"][0]["reviewed"],final["clips"][0]
-            assert tuple(normal(cue["text"]) for cue in final["clips"][1]["cues"])==protected_lines
+            assert tuple(normal(cue["text"]) for cue in final["clips"][1]["cues"])==protected_lines,final["clips"][1]["cues"]
             assert result_snapshot(page)==[prior]
             if review_control(page,"headline-confirm").is_visible() and not review_control(page,"headline-confirm").is_enabled():
                 review_control(page,"headline-regenerate").click()

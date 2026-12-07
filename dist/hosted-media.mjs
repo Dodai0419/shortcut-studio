@@ -15,6 +15,8 @@ import {proposePhoneticContextRepairs} from "./caption-context-candidates.mjs";
 import {applyContextRanking} from "./caption-correction-policy.mjs";
 import {clipSpeech, createTranscriptDocument, ensureTranscriptView, sourceSpeech, speechCoverage, transcriptRef} from "./transcript-model.mjs";
 import {loadTranscriptDocument, loadTranscriptWindows, saveTranscriptDocument, saveTranscriptReview, saveTranscriptWindow, transcriptCacheKey} from "./transcript-store.mjs";
+import {sourceContentDigest} from "./source-identity.mjs";
+import {applyTranscriptRefinement, planTranscriptRefinement} from "./transcript-refinement.mjs";
 
 const CANVAS_HEIGHT = 1920;
 const HEADLINE_TOP = 110;
@@ -167,11 +169,17 @@ export async function sourceFingerprint(source) {
   return sourceFingerprints.get(source);
 }
 
+export async function verifyBrowserSource(source, stored) {
+  if (!(source instanceof Blob) || !stored?.fingerprint) return false;
+  return stored.contentDigest ? stored.contentDigest === await sourceContentDigest(source)
+    : stored.fingerprint === await sourceFingerprint(source);
+}
+
 export async function restoreSourceVideoStart(source, draft) {
-  if (Number.isFinite(draft?.source?.videoStart)) return ensureTranscriptView(draft);
-  if (!(source instanceof Blob) || draft?.source?.fingerprint !== await sourceFingerprint(source)) {
+  if (!await verifyBrowserSource(source,draft?.source)) {
     throw new Error("검수한 원본과 같은 파일을 선택해 주세요.");
   }
+  if (Number.isFinite(draft.source.videoStart)) return ensureTranscriptView(draft);
   const input = new Input({formats:ALL_FORMATS, source:new BlobSource(source)});
   try {
     const track = await input.getPrimaryVideoTrack();
@@ -601,40 +609,73 @@ async function speechAudio(track, start, end, {inspectChannels = false, signal} 
 }
 
 async function readSpeechWindows(audio, source, reads, {
-  profile,language,glossary = [],asrGlossaryMode,signal,purpose,forceNewAsr,rawAsrRef:priorRef,onWarning,onProgress,onSamples,
+  profile,backend = "auto",language,glossary = [],asrGlossaryMode,signal,purpose,forceNewAsr,rawAsrRef:priorRef,
+  onWarning,onProgress,onSamples,allowFallback = true,
 } = {}) {
   if (!reads.length) return {status:"completed",windows:[],rawAsrRef:null};
+  const started = performance.now();
+  const pcmReads = new Map();
   const {transcribeWindows, ASR_EXECUTION_REVISION = "asr-window-v2"} = await import("./caption-transcribe.mjs");
   const descriptors = reads.map((range,index) => ({...range,id:range.id ?? `${range.from}-${range.until}:${range.start}-${range.end}`,
     async read(readSignal) {
+      const startedReading = performance.now();
       const input = await speechAudio(audio,source.videoStart + range.start,source.videoStart + range.end,{inspectChannels:true,signal:readSignal});
+      pcmReads.set(range.id ?? `${range.from}-${range.until}:${range.start}-${range.end}`,Math.round(performance.now() - startedReading));
       onSamples?.(input.pcm || input,index);
       return input;
     }}));
   const config = {execution:ASR_EXECUTION_REVISION,pcm:"mono-16000-v1",purpose,profile,language,
-    glossary:Array.isArray(glossary) ? [...glossary] : [],asrGlossaryMode,backend:"auto"};
+    glossary:Array.isArray(glossary) ? [...glossary] : [],asrGlossaryMode,backend,allowFallback};
   const rawAsrRef = priorRef || await transcriptCacheKey(source,forceNewAsr ? {...config,request:crypto.randomUUID()} : config);
   let previousWindows = [];
   if (!forceNewAsr) {
     try { previousWindows = await loadTranscriptWindows(rawAsrRef,descriptors); }
     catch { /* A blocked local cache must not block media processing. */ }
   }
-  const report = await transcribeWindows(descriptors,{profile,language,glossary,asrGlossaryMode,signal,purpose,onWarning,onProgress,
+  const report = await transcribeWindows(descriptors,{profile,backend,language,glossary,asrGlossaryMode,signal,purpose,onWarning,onProgress,allowFallback,
     previousWindows,onWindow(result) { return saveTranscriptWindow(rawAsrRef,result).catch(() => {}); }});
-  return {...report,rawAsrRef,windows:report.windows.map((result,i) => {
+  const reused = new Set(previousWindows.map(window => `${window.id}:${window.start}:${window.end}`));
+  const windows = report.windows.map((result,i) => {
     const {read,...range} = descriptors[i];
-    return {...range,...result};
-  })};
+    return {...range,...result,rawAsrRef,cached:reused.has(`${result.id}:${result.start}:${result.end}`),
+      pcmReadMs:pcmReads.get(range.id) ?? null};
+  });
+  const fresh = windows.filter(window => !window.cached);
+  const attemptedAudioSeconds = fresh.filter(window => window.pcmReadMs != null).reduce((seconds,window) => seconds + window.end - window.start,0);
+  const processingMs = fresh.flatMap(window => window.provenance?.attempts || [])
+    .reduce((ms,attempt) => ms + (Number.isFinite(attempt.durationMs) ? attempt.durationMs : 0),0);
+  return {...report,rawAsrRef,windows,metrics:{wallMs:Math.round(performance.now() - started),cacheHits:windows.length - fresh.length,
+    pcmReadMs:fresh.reduce((ms,window) => ms + (window.pcmReadMs ?? 0),0),attemptedAudioSeconds:Number(attemptedAudioSeconds.toFixed(3)),
+    processingMs,processingRtf:attemptedAudioSeconds > 0 && processingMs ? Number((processingMs / 1000 / attemptedAudioSeconds).toFixed(3)) : null}};
 }
 
-function reportSpeech(report) {
-  return placeSourceSpeech(report.windows,report.windows.map(window => (window.cues ?? []).map((cue,index) => ({...cue,
+function reportSpeech(report, {includePadding = false} = {}) {
+  const reads = includePadding ? report.windows.map(window => ({...window,from:window.start,until:window.end})) : report.windows;
+  return placeSourceSpeech(reads,report.windows.map(window => (window.cues ?? []).map((cue,index) => ({...cue,
     id:`${window.id}:seg-${index + 1}`,windowId:window.id}))));
 }
 
 function publicRecognitionReport(report) {
-  const {status,rawAsrRef,windows} = report;
-  return {status,rawAsrRef,windows:windows.map(({cues, ...window}) => window)};
+  const {status,rawAsrRef,windows,metrics} = report;
+  return {status,rawAsrRef,metrics,windows:windows.map(({cues, ...window}) => window)};
+}
+
+async function refineSelectedSourceSpeech(audio, source, speech, windows, options) {
+  if (options.signal?.aborted) return {speech,summary:null};
+  const {termsForAudioCue} = options.glossary?.length ? await import("./caption-orthography.mjs") : {};
+  const reads = planTranscriptRefinement(speech,windows,source.duration, cue =>
+    termsForAudioCue?.(cue.text,options.glossary) ?? []);
+  if (!reads.length) return {speech,summary:{status:"not-needed",windows:[],decisions:[],recoveredWords:0}};
+  try {
+    const report = await readSpeechWindows(audio,source,reads,{...options,purpose:"refinement",allowFallback:false});
+    const reviewed = applyTranscriptRefinement(speech,report.windows.map(window => ({...window,
+      cues:reportSpeech({windows:[window]},{includePadding:true})})));
+    return {speech:reviewed.speech,summary:{...publicRecognitionReport(report),
+      decisions:reviewed.decisions,recoveredWords:reviewed.recoveredWords,coverage:speechCoverage(report.windows,source.duration)}};
+  } catch (error) {
+    if (error?.name === "AbortError") return {speech,summary:{status:"cancelled",windows:[],decisions:[],recoveredWords:0}};
+    return {speech,summary:{status:"unavailable",windows:[],decisions:[],recoveredWords:0}};
+  }
 }
 
 function* ticks(start, end, step) {
@@ -733,29 +774,35 @@ async function loadCaptionFont(cues, captionStyle) {
   if (letters.size) await document.fonts.load("700 48px Pretendard",[...letters].join("")).catch(() => {});
 }
 
-function captionAtCut(captions, cut) {
-  let lower = 0, upper = captions.length;
-  while (lower < upper) {
-    const middle = (lower + upper) >>> 1;
-    if (captions[middle].start < cut) lower = middle + 1;
-    else upper = middle;
-  }
-  const cue = captions[lower - 1];
-  return Boolean(cue && cue.start < cut - 1 / OUTPUT_FPS && cue.end > cut + 1 / OUTPUT_FPS);
+function captionCutChecker(captions) {
+  const sorted = [...captions].sort((left,right) => left.start - right.start);
+  let furthest = -Infinity;
+  const ends = sorted.map(cue => furthest = Math.max(furthest,cue.end));
+  return cut => {
+    let lower = 0, upper = sorted.length;
+    while (lower < upper) {
+      const middle = (lower + upper) >>> 1;
+      if (sorted[middle].start < cut - 1 / OUTPUT_FPS) lower = middle + 1;
+      else upper = middle;
+    }
+    return ends[lower - 1] > cut + 1 / OUTPUT_FPS;
+  };
 }
 
 /** Move a proposed cut off an imported caption when a nearby complete sentence fits. */
-export function useSourceCaptionEdges(windows, captions, {minimum, maximum, total}) {
-  const edges = captions.flatMap(cue => [
+export function useSourceCaptionEdges(windows, captions, {minimum, maximum, total, perClipSpeech, readBounds, maxShift = 1}) {
+  const indexed = speech => ({crosses:captionCutChecker(speech),edges:speech.flatMap(cue => [
     Math.floor(cue.start * OUTPUT_FPS + 1e-7) / OUTPUT_FPS,
     Math.ceil(cue.end * OUTPUT_FPS - 1e-7) / OUTPUT_FPS,
-  ]);
+  ])});
+  const common = perClipSpeech ? null : indexed(captions);
   const result = [];
-  const nearby = edge => [...new Set([edge, ...edges.filter(value => Math.abs(value - edge) <= 1)])]
-    .map(value => ({value,loss:Math.abs(value - edge) + (captionAtCut(captions,value) ? 3 : 0)}));
   for (const [index,[start,end]] of windows.entries()) {
-    const lower = result.at(-1)?.[1] ?? 0;
-    const upper = windows[index + 1]?.[0] ?? total;
+    const {crosses,edges} = common ?? indexed(perClipSpeech[index] ?? []);
+    const nearby = edge => [...new Set([edge, ...edges.filter(value => Math.abs(value - edge) <= maxShift)])]
+      .map(value => ({value,loss:Math.abs(value - edge) + (crosses(value) ? 3 : 0)}));
+    const lower = Math.max(result.at(-1)?.[1] ?? 0,readBounds?.[index]?.start ?? 0);
+    const upper = Math.min(windows[index + 1]?.[0] ?? total,readBounds?.[index]?.end ?? total);
     let chosen = [start,end];
     let best = Infinity;
     const ends = nearby(end);
@@ -814,7 +861,15 @@ function buildClipCues(segments, {origin, metrics, start, end, glossary, check, 
     const matched = matchedSourceUtterance(cue,segments);
     const related = matched.segmentIds?.length ? matched : {...matched,segmentIds:segments
       .filter(segment => segment.end > cue.start && segment.start < cue.end).map(segment => segment.id)};
-    return check ? check(related,duration,metrics) : related;
+    const verified = check ? check(related,duration,metrics) : related;
+    const base = segments.find(segment => related.segmentIds?.includes(segment.id) &&
+      (segment.refinementCandidate || segment.boundaryAlternatives?.length));
+    if (!base) return verified;
+    const candidate = base.refinementCandidate ?? {...base.boundaryAlternatives[0],
+      baseText:base.text,segmentId:base.id,reasonCode:"boundary-disagreement"};
+    const mayApply = !base.clipped && captionTokens(verified.text).join(" ") === captionTokens(candidate.baseText).join(" ") &&
+      candidate.sourceStart >= start && candidate.sourceEnd <= end;
+    return {...verified,refinementCandidate:{...candidate,mayApply}};
   });
   return contextualizeCaptionCues(cues,{glossary,duration,metrics,fresh:true,sourceSpeech:speech,sourceOffset:start});
 }
@@ -839,7 +894,7 @@ export async function prepareLocalShorts(source, {
   captionStyle = {}, headline = "", showHeadline, headlineMode, portraitAutoHeadline = false, autoCaptions = false, language = "auto",
   profile = "quality", glossary = [], sourceCaptionSignature = "", minDuration, maxDuration, onProgress = () => {},
   selectionCaptions = [], selectionStrategy = "activity", backgroundMusic, signal, forceNewAsr = false,
-  asrGlossaryMode = "review-only", sharedTranscript = true, fixedRanges,
+  asrGlossaryMode = "review-only", asrBackend = "auto", sharedTranscript = true, fixedRanges,
 } = {}) {
   const hasRange = minDuration !== undefined || maxDuration !== undefined;
   if (!Number.isInteger(count) || count < 0 || count > 20) throw new Error("쇼츠 개수는 0~20개입니다.");
@@ -874,11 +929,13 @@ export async function prepareLocalShorts(source, {
     }
     if (!["smart","full","activity"].includes(selectionStrategy)) throw new Error("구간 분석 방식을 확인해 주세요.");
     const requestedMode = clipHeadMode({headlineMode,headline,showHeadline,portraitAutoHeadline,format});
+    if (!["auto","wasm","webgpu"].includes(asrBackend)) throw new Error("음성 인식 장치 설정을 확인해 주세요.");
     const settings = {preset,width,height,strictBounds:hasRange,captionStyle,autoCaptions,language,sourceCaptionSignature,showHeadline,
-      headlineMode:headlineMode ?? requestedMode,portraitAutoHeadline,profile,asrGlossaryMode,sharedTranscript,
+      headlineMode:headlineMode ?? requestedMode,portraitAutoHeadline,profile,asrGlossaryMode,asrBackend,sharedTranscript,
       selectionStrategy,backgroundMusic:musicSettings(backgroundMusic),
       glossary:Array.isArray(glossary) ? glossary.filter(term => typeof term === "string").slice(0,20) : []};
-    const sourceInfo = {duration:total,videoStart:origin,fingerprint:await sourceFingerprint(source),
+    const [fingerprint,contentDigest] = await Promise.all([sourceFingerprint(source),sourceContentDigest(source)]);
+    const sourceInfo = {duration:total,videoStart:origin,fingerprint,contentDigest,
       selectedAudioTrack:audio ? String(audio.id ?? "primary") : null};
     let windows;
     let selection = "uniform";
@@ -886,7 +943,7 @@ export async function prepareLocalShorts(source, {
     let selectionReport, clipReport;
     let selectionTranscript;
     const audioDecodable = audio && await audio.canDecode();
-    const scanOptions = {language,glossary:settings.glossary,asrGlossaryMode,signal,forceNewAsr,
+    const scanOptions = {language,glossary:settings.glossary,asrGlossaryMode,backend:asrBackend,signal,forceNewAsr,
       onWarning(warning) { if (warning.message && !warnings.includes(warning.message)) warnings.push(warning.message); }};
     const chosenProfile = selectionStrategy === "full" && sharedTranscript ? profile : selectionStrategy === "full" ? "quality" : "fast";
     const initialSpeech = suppliedSpeech.map(cue => ({...cue,end:Math.min(total,cue.end)}));
@@ -944,8 +1001,9 @@ export async function prepareLocalShorts(source, {
     }
     const useSharedSpeech = Boolean(selectionReport && selectionStrategy === "full" && sharedTranscript);
     const shouldRecognize = autoCaptions || requestedMode === "automatic";
+    const contextPadding = hasRange && !fixedRanges && selectionStrategy === "smart" ? 2.5 : .65;
     const clipReads = windows.map(([start,end],i) => ({id:`caption:${start}-${end}`,clipId:`clip-${String(i + 1).padStart(2,"0")}`,
-      from:start,until:end,start:Math.max(0,start - .65),end:Math.min(total,end + .65)}));
+      from:start,until:end,start:Math.max(0,start - contextPadding),end:Math.min(total,end + contextPadding)}));
     const waveforms = [];
     if (shouldRecognize && !initialSpeech.length && !useSharedSpeech && audioDecodable && !signal?.aborted) {
       const begin = hasRange ? 45 : 8;
@@ -974,6 +1032,24 @@ export async function prepareLocalShorts(source, {
         warnings.push("음성 인식을 시작하지 못했어요. 실패한 구간만 다시 시도하거나 SRT를 가져올 수 있어요.");
       }
     }
+    let refinement;
+    let contextSpeech = [];
+    if (clipReport && hasRange && !fixedRanges && selectionStrategy === "smart" && !signal?.aborted) {
+      contextSpeech = clipReport.windows.map(window => reportSpeech({windows:[window]},{includePadding:true}));
+      windows = useSourceCaptionEdges(windows,[],{minimum:minDuration,maximum:maxDuration,total,
+        perClipSpeech:contextSpeech,readBounds:clipReads,maxShift:1.5});
+      // The existing read covers the confirmed cuts. Move only the ownership boundary, never the audio clock.
+      clipReport.windows = clipReport.windows.map((window,index) => ({...window,from:windows[index][0],until:windows[index][1]}));
+    } else if (useSharedSpeech && shouldRecognize && audioDecodable && selectionSpeech.length && !signal?.aborted) {
+      const reviewed = await refineSelectedSourceSpeech(audio,sourceInfo,selectionSpeech,windows,{...scanOptions,profile,
+        onProgress:() => onProgress("refining-speech",96)});
+      refinement = reviewed.summary;
+      if (refinement?.windows.length) {
+        selectionTranscript = createTranscriptDocument(sourceInfo,{rawAsrRef:selectionReport.rawAsrRef,cues:reviewed.speech,
+          revision:selectionTranscript.transcriptRevision,alignmentRevision:Number(refinement.recoveredWords > 0)});
+        selectionSpeech = sourceSpeech(selectionTranscript);
+      }
+    }
     const finalizedReport = useSharedSpeech ? selectionReport : clipReport;
     const transcript = useSharedSpeech ? selectionTranscript : createTranscriptDocument(sourceInfo,{rawAsrRef:finalizedReport?.rawAsrRef,
       origin:imported ? "imported" : "asr",cues:initialSpeech.length ? initialSpeech : useSharedSpeech ? selectionSpeech
@@ -982,7 +1058,7 @@ export async function prepareLocalShorts(source, {
     const speech = sourceSpeech(transcript);
     const coverage = speechCoverage(selectionReport?.windows || [],total);
     const recognition = {coverage,sharedTranscript:useSharedSpeech,selectedProfile:profile,
-      selection:selectionReport && publicRecognitionReport(selectionReport),clips:clipReport && publicRecognitionReport(clipReport)};
+      selection:selectionReport && publicRecognitionReport(selectionReport),clips:clipReport && publicRecognitionReport(clipReport),refinement};
     const check = shouldRecognize && !imported ? await koreanDraftChecker(speech,settings,warnings,onProgress) : null;
     await loadCaptionFont(speech,captionStyle);
     const metrics = captionMeasurer(width,captionStyle);
@@ -996,12 +1072,15 @@ export async function prepareLocalShorts(source, {
       const audioStatus = retryWindowIds.length && cues.length ? "recognition-partial" : cues.length ? "captioned"
         : retryWindowIds.length ? hasCancelled ? "recognition-cancelled" : "recognition-error"
         : imported ? "srt-gap" : !audio ? "no-audio" : !audioDecodable ? "unreadable" : "no-speech";
-      const selectionEvidence = highlightEvidence([start,end],useSharedSpeech || imported ? speech : selectionSpeech,
+      const selectionContext = contextSpeech[index]?.length ? contextSpeech[index] : useSharedSpeech || imported ? speech : selectionSpeech;
+      const selectionEvidence = highlightEvidence([start,end],selectionContext,
         {reason:selectionDetails[index]?.reason, coverage:selectionReport ? coverage.percent : null,revision:transcript.transcriptRevision});
+      const contextWindow = contextSpeech[index]?.length ? clipReport.windows[index] : null;
+      if (contextWindow) selectionEvidence.contextCoverage = {sourceStart:contextWindow.start,sourceEnd:contextWindow.end};
       return {id:`clip-${number}`,start,end,clipRevision:1,usesTranscriptRevision:transcript.transcriptRevision,captionTimebase:"clip-seconds",
-        selectionReason:selectionReasons[selectionDetails[index]?.reason] || "",
+        selectionReason:selectionDetails[index] ? selectionReasons[selectionEvidence.reasonCode] || "" : "",
         selectionEvidence,transcriptSegments:relevantSpeech.filter(cue => cue.end > start && cue.start < end),
-        neighborSegments:(useSharedSpeech || imported ? speech : selectionSpeech).filter(cue =>
+        neighborSegments:selectionContext.filter(cue =>
           (cue.end <= start && cue.end >= start - 3) || (cue.start >= end && cue.start <= end + 3)),
         cues,waveform:waveforms[index] || [],audioStatus,retryWindowIds,reviewed:false};
     });
@@ -1029,8 +1108,8 @@ export async function prepareLocalShorts(source, {
   }
 }
 
-export async function retranscribeBrowserDraft(source, previous, {profile,onProgress,signal} = {}) {
-  if (!(source instanceof Blob) || previous?.source?.fingerprint !== await sourceFingerprint(source)) {
+export async function retranscribeBrowserDraft(source, previous, {profile,asrBackend,onProgress,signal} = {}) {
+  if (!await verifyBrowserSource(source,previous?.source)) {
     throw new Error("이 작업에 사용한 원본을 다시 연결해 주세요.");
   }
   const settings = previous.settings;
@@ -1038,7 +1117,8 @@ export async function retranscribeBrowserDraft(source, previous, {profile,onProg
     ["precise","quality","fast"].includes(settings.profile) ? settings.profile : "quality";
   const fixedRanges = previous.clips.map(clip => [clip.start,clip.end]);
   const updated = await prepareLocalShorts(source,{...settings, resolution:settings.width, count:fixedRanges.length,
-    autoCaptions:true,sourceCaptionSignature:"",selectionStrategy:"activity",fixedRanges,forceNewAsr:true,profile:chosen,onProgress,signal});
+    autoCaptions:true,sourceCaptionSignature:"",selectionStrategy:"activity",fixedRanges,forceNewAsr:true,
+    profile:chosen,asrBackend:asrBackend ?? settings.asrBackend ?? "auto",onProgress,signal});
   const hasStoredTrack = previous.source.selectedAudioTrack != null;
   if (hasStoredTrack && previous.source.selectedAudioTrack !== updated.source.selectedAudioTrack) {
     throw new Error("저장된 작업과 같은 오디오 트랙을 사용해 주세요.");
@@ -1076,9 +1156,9 @@ export async function retranscribeBrowserDraft(source, previous, {profile,onProg
 }
 
 /** Retry just the failed windows that contributed to a clip. Keep every prior cue and title edit. */
-export async function retryBrowserCaptions(source, previous, {clipId, onProgress = () => {}, signal} = {}) {
+export async function retryBrowserCaptions(source, previous, {clipId, profile, asrBackend, onProgress = () => {}, signal} = {}) {
   signal?.throwIfAborted();
-  if (!(source instanceof Blob) || previous?.source?.fingerprint !== await sourceFingerprint(source)) {
+  if (!await verifyBrowserSource(source,previous?.source)) {
     throw new Error("이 작업에 사용한 원본을 다시 연결해 주세요.");
   }
   const draft = ensureTranscriptView(structuredClone(previous));
@@ -1093,9 +1173,12 @@ export async function retryBrowserCaptions(source, previous, {clipId, onProgress
     const audio = await input.getPrimaryAudioTrack();
     if (!audio || !await audio.canDecode()) throw new Error("이 원본의 음성을 읽을 수 없어요.");
     const {settings} = draft;
+    const requestedProfile = settings.profile ?? draft.captionProfile;
+    const backend = asrBackend ?? settings.asrBackend ?? "auto";
+    const sameConfig = (profile == null || profile === requestedProfile) && backend === (settings.asrBackend ?? "auto");
     const report = await readSpeechWindows(audio,draft.source,windows,{
-      language:settings.language,profile:settings.profile ?? draft.captionProfile,glossary:settings.glossary,
-      asrGlossaryMode:settings.asrGlossaryMode,rawAsrRef:old.rawAsrRef,signal,purpose:shared ? "selection" : "captions",
+      language:settings.language,profile:profile ?? requestedProfile,backend,glossary:settings.glossary,
+      asrGlossaryMode:settings.asrGlossaryMode,rawAsrRef:sameConfig ? old.rawAsrRef : null,signal,purpose:shared ? "selection" : "captions",
       onProgress:({progress}) => onProgress("transcribing",progress),
     });
     const revision = draft.transcriptRef.transcriptRevision + 1;
@@ -1103,7 +1186,7 @@ export async function retryBrowserCaptions(source, previous, {clipId, onProgress
     const replacements = new Map(publicRecognitionReport(report).windows.map(window => [window.id,window]));
     const summary = old.windows.map(window => replacements.get(window.id) ?? window);
     const done = summary.every(window => ["succeeded", "no-speech"].includes(window.status));
-    draft.recognition[slot] = {...old,rawAsrRef:report.rawAsrRef,windows:summary,status:done ? "completed" : "partial"};
+    draft.recognition[slot] = {...old,rawAsrRef:old.rawAsrRef || report.rawAsrRef,windows:summary,status:done ? "completed" : "partial"};
     if (shared) draft.recognition.coverage = speechCoverage(summary,draft.source.duration);
     const affected = draft.clips.filter(item => !item.reviewed && item.retryWindowIds?.some(id => replacements.has(id)));
     const check = !signal?.aborted && await koreanDraftChecker(newSpeech,settings,draft.warnings,onProgress);
@@ -1133,7 +1216,8 @@ export async function retryBrowserCaptions(source, previous, {clipId, onProgress
       const previousDocument = await loadTranscriptDocument(draft.transcriptRef).catch(() => null);
       const previousSpeech = previousDocument ? sourceSpeech(previousDocument) : draft.clips.flatMap(item => item.transcriptSegments || []);
       const combined = [...new Map(previousSpeech.concat(newSpeech).map(cue => [cue.id,cue])).values()];
-      const transcript = createTranscriptDocument(draft.source,{rawAsrRef:report.rawAsrRef,cues:combined,revision});
+      const transcript = createTranscriptDocument(draft.source,{rawAsrRef:draft.recognition[slot].rawAsrRef,cues:combined,revision,
+        alignmentRevision:draft.transcriptRef.alignmentRevision});
       draft.transcriptRef = transcriptRef(transcript,draft.transcriptRef.revisionId);
       if (draft.transcriptRef.revisionId) await saveTranscriptDocument(draft.transcriptRef.revisionId,transcript).catch(() => {});
     }
@@ -1148,7 +1232,7 @@ export async function retryBrowserCaptions(source, previous, {clipId, onProgress
 
 export async function recheckLocalCaption(source,draft,clip,cue,{onProgress,signal} = {}) {
   signal?.throwIfAborted();
-  if (!(source instanceof Blob) || draft?.source?.fingerprint !== await sourceFingerprint(source)) {
+  if (!await verifyBrowserSource(source,draft?.source)) {
     throw new Error("검수한 원본과 같은 파일을 선택해 주세요.");
   }
   const current = draft.clips?.find(item => item.id === clip?.id);
@@ -1188,7 +1272,7 @@ export async function renderDraftShorts(source, revision, {requireReview = true,
     onProgress("done",100);
     return result;
   }
-  if (!(source instanceof Blob) || draft.source?.fingerprint !== await sourceFingerprint(source)) {
+  if (!await verifyBrowserSource(source,draft.source)) {
     throw new Error("검수한 원본과 다른 파일입니다. 같은 원본을 선택해 주세요.");
   }
   const {preset,width,captionStyle,strictBounds} = draft.settings || {};
@@ -1231,7 +1315,8 @@ export async function renderDraftShorts(source, revision, {requireReview = true,
         onProgress: progress => onProgress("rendering",Math.min(99,Math.ceil((index + progress) / clips.length * 99))),
       });
       const srt = captions.length ? new Blob([approvedSrt(captions)],{type:"application/x-subrip;charset=utf-8"}) : null;
-      result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`,selectionReason});
+      result.clips.push({...clip,srt,filename:`clip-${number}.mp4`,title:headline || `${format.name} 쇼츠 ${number}`,
+        headlineText:headline,selectionReason});
       result.captions ||= Boolean(srt);
     }
     if (includeRevision) result.editRevision = draft;

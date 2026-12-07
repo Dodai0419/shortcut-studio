@@ -39,7 +39,16 @@ export async function transcribeWindows(reads, options) {
     const firstActiveSample = pcm.findIndex(value => Math.abs(value) > .2);
     const onset = firstActiveSample < 0 ? null : firstActiveSample / sampleRate;
     call.reads.push({id:read.id, from:read.from, until:read.until, start:read.start, sampleRate, onset});
-    if (mode === "retry" && !isRetry && read.from === 24) {
+    if (mode === "refine" && onset !== null && purpose === "selection") {
+      const text = read.from < 24 ? "핵심 비율은 올랐습니다." : "예산은 30만 원이었습니다.";
+      window.status = "succeeded";
+      window.cues.push({start:onset,end:onset + 1.5,text});
+    } else if (mode === "refine" && onset !== null && purpose === "refinement") {
+      const text = read.from < 24 ? "핵심 비율은 올랐습니다." : "예산은 13만 원이었습니다.";
+      window.status = "succeeded";
+      window.cues.push({start:onset,end:onset + 1.45,text,words:text.split(" ").map((word,index) =>
+        ({text:word,start:onset + .05 + index * .4,end:onset + .38 + index * .4,timing:"model"}))});
+    } else if (mode === "retry" && !isRetry && read.from === 24) {
       window.status = "failed";
     } else if (onset !== null) {
       const text = read.from === 0 ? "First marker" : "Second marker";
@@ -88,16 +97,21 @@ EXERCISE = """async () => {
   globalThis.qa = {mode:"cancel", calls:[], cancel:() => controller.abort()};
   const cancelled = await prepareLocalShorts(source, {...options, forceNewAsr:true,
     showHeadline:true, signal:controller.signal});
+  const cancelledCalls = qa.calls;
+
+  globalThis.qa = {mode:"refine",calls:[]};
+  const refined = await prepareLocalShorts(source,{...options,glossary:[],forceNewAsr:true});
+  const refinedDocument = await loadTranscriptDocument(refined.transcriptRef);
 
   const clipData = ({id,start,end,retryWindowIds,cues,audioStatus,reviewed}) =>
     ({id,start,end,retryWindowIds,cues:cues.map(({start,end,text}) => ({start,end,text})),audioStatus,reviewed});
-  const documentData = document => ({revision:document.transcriptRevision,segments:document.segments});
+  const documentData = document => ({revision:document.transcriptRevision,alignmentRevision:document.alignmentRevision,segments:document.segments});
   return {calls, source:initial.source, authoredId:authored.id,
     initial:initial.clips.map(clipData), updated:updated.clips.map(clipData),
     previousDocument:documentData(previousDocument), updatedDocument:documentData(updatedDocument),
     initialRecognition:initial.recognition, updatedRecognition:updated.recognition,
-    cancelled:cancelled.clips.map(clipData), cancelledRecognition:cancelled.recognition,
-    cancelledCalls:qa.calls};
+    cancelled:cancelled.clips.map(clipData), cancelledRecognition:cancelled.recognition,cancelledCalls,
+    refinement:refined.recognition.refinement,refinementCalls:qa.calls,refinedDocument:documentData(refinedDocument)};
 }"""
 
 
@@ -218,6 +232,21 @@ def assert_cancellation(result):
     print("PASS cancellation leaves completed cues and later windows available for retry")
 
 
+def assert_refinement(result):
+    calls = result["refinementCalls"]
+    assert [call["purpose"] for call in calls] == ["selection", "refinement"], calls
+    assert len(calls[1]["reads"]) == 2, calls
+    assert all(item["until"] - item["from"] < 2 for item in calls[1]["reads"]), calls
+    refinement = result["refinement"]
+    assert {item["status"] for item in refinement["decisions"]} == {"timing-recovered", "wording-review"}, refinement
+    assert refinement["recoveredWords"] == 3, refinement
+    doc = result["refinedDocument"]
+    assert doc["revision"] == doc["alignmentRevision"] == 1, doc
+    old_number = next(cue for cue in doc["segments"] if "30만" in cue["text"])
+    assert "13만" in old_number["refinementCandidate"]["text"], old_number
+    print("PASS bounded re-listening recovers word timing and leaves a changed number as a review proposal")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, default=Path(__file__).resolve().parents[2] / "dist",
@@ -232,6 +261,7 @@ def main():
         assert_source_clock(result)
         assert_recovery(result)
         assert_cancellation(result)
+        assert_refinement(result)
 
 
 if __name__ == "__main__":

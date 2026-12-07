@@ -1,6 +1,7 @@
 import {advanceAutoUpdate, listAutoUpdates, loadAutoUpdateSource, registerAutoUpdate} from "./auto-update-store.mjs";
 import {listResults, loadResult, saveResult} from "./result-store.mjs";
 import {RENDER_VERSION} from "./render-version.mjs";
+import {browserSourceKey} from "./source-identity.mjs";
 
 export {listAutoUpdates};
 
@@ -10,14 +11,13 @@ export function resultAutoId(result) {
 
 export function retainResultSource(result, source) {
   return registerAutoUpdate({id:resultAutoId(result),resultId:result.id,
-    fingerprint:result.editRevision.source.fingerprint,version:result.autoUpdate?.version ?? 0,source});
+    fingerprint:browserSourceKey(result.editRevision.source),version:result.autoUpdate?.version ?? 0,source});
 }
 
 /** Connect eligible past edits that use exactly this source, including the selected edit. */
 export async function linkSavedSource(result, source) {
-  const {fingerprintBrowserSource} = await import("./browser-render.js");
-  const fingerprint = await fingerprintBrowserSource(source);
-  if (fingerprint !== result.editRevision.source.fingerprint) {
+  const {verifyBrowserSource} = await import("./browser-render.js");
+  if (!await verifyBrowserSource(source,result.editRevision.source)) {
     throw new Error("이 작업에 사용한 원본과 달라요. 같은 원본 영상 파일을 선택해 주세요.");
   }
   const project = await retainResultSource(result,source);
@@ -27,8 +27,9 @@ export async function linkSavedSource(result, source) {
     if (summary.id === result.id || linked.has(summary.id)) continue;
     const saved = await loadResult(summary.id);
     const id = resultAutoId(saved);
-    if (!linked.has(id) && saved?.editRevision?.source?.fingerprint === fingerprint) {
-      await retainResultSource(saved);
+    const storedSource = saved?.editRevision?.source;
+    if (!linked.has(id) && storedSource && await verifyBrowserSource(source,storedSource)) {
+      await retainResultSource(saved,source);
       linked.add(id);
     }
   }
@@ -57,7 +58,7 @@ export async function updateSavedResult(id, onProgress) {
       if (saved.alreadySaved) job = await loadResult(targetId);
     }
     if (job?.autoUpdate?.id !== project.id || job.autoUpdate.version !== RENDER_VERSION ||
-        job.editRevision?.source?.fingerprint !== project.fingerprint) {
+        browserSourceKey(job.editRevision?.source) !== project.fingerprint) {
       throw new Error("저장된 업데이트 결과의 원본을 확인하지 못했어요.");
     }
     // If the browser closed after saving the MP4, retrying reconciles this pointer.

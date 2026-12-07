@@ -79,6 +79,8 @@ const stages = {
   probe: "원본 영상 확인 중",
   analyzing: "원본 영상 확인 중",
   "scanning-speech": "구간 선별을 위해 대사 확인 중",
+  "refining-context": "후보 구간 앞뒤 대사 확인 중",
+  "refining-speech": "확인이 필요한 자막 구간 원음 다시 듣는 중",
   transcribe: "음성 인식 중",
   transcribing: "음성 인식 중",
   "transcribing-fallback": "빠른 모델로 바꿔 음성 인식 중",
@@ -109,7 +111,7 @@ const view = Object.fromEntries([
   "bgm-volume", "bgm-volume-value", "bgm-preview", "bgm-preview-audio",
   "source-options",
   "caption-swatches", "caption-position", "caption-font", "caption-size", "caption-style", "caption-highlight",
-  "audio-language", "caption-profile", "caption-glossary", "asr-glossary-hint", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
+  "audio-language", "caption-profile", "caption-glossary", "asr-glossary-hint", "asr-backend", "asr-backend-note", "caption-reset", "caption-fit-status", "video-headline", "show-headline", "headline-help",
   "headline-default-mode", "portrait-headline-option", "portrait-auto-headline",
   "form-error", "generate", "generate-label",
   "progress-box", "progress-stage", "progress-percent", "progress-bar", "view-results", "results-badge",
@@ -117,7 +119,7 @@ const view = Object.fromEntries([
   "result-history-picker", "result-history-select", "result-history-count", "result-storage-status",
   "result-backup", "result-backup-download", "result-restore", "result-restore-input",
   "result-reexport", "result-reexport-input", "result-reexport-help",
-  "result-review", "result-redraft-settings", "result-redraft", "result-redraft-profile", "result-redraft-cancel", "result-redraft-input",
+  "result-review", "result-redraft-settings", "result-redraft", "result-redraft-profile", "result-redraft-backend", "result-redraft-cancel", "result-redraft-input",
   "result-auto-enabled", "result-auto-status", "result-auto-check",
   "file-output-note", "restore-review", "result-notice", "result-empty",
   "result-empty-text", "result-list", "caption-review", "guide", "guide-open",
@@ -888,6 +890,36 @@ function titleNeedsReview() {
     portraitPresets[state.preset.id].layout !== "fill" || Boolean(view["portrait-auto-headline"]?.checked);
 }
 
+function syncAsrDevice(select,profile) {
+  if (!select) return;
+  const gpu = select.querySelector('option[value="webgpu"]');
+  gpu.disabled = profile !== "precise";
+  if (gpu.disabled && select.value === "webgpu") select.value = "auto";
+}
+
+async function showAsrDeviceNote() {
+  const select = view["asr-backend"];
+  if (!select) return;
+  const message = view["asr-backend-note"];
+  syncAsrDevice(select,view["caption-profile"].value);
+  if (select.value !== "webgpu") {
+    message.textContent = select.value === "wasm" ? "선택한 모델을 CPU에서 실행해요." : "브라우저와 선택한 모델에 맞는 장치를 사용해요.";
+    return;
+  }
+  message.textContent = "WebGPU 사용 가능 여부를 확인하고 있어요.";
+  try {
+    const [{probeAsrCapabilities},{ASR_PROFILES}] = await Promise.all([
+      import("./asr-capabilities.mjs"),import("./asr-profiles.mjs"),
+    ]);
+    const capability = await probeAsrCapabilities({modelSpec:ASR_PROFILES.precise,preference:"webgpu"});
+    if (select.value !== "webgpu") return;
+    message.textContent = capability.backend === "webgpu" ? "정밀 모델을 WebGPU로 시도해요. 실행에 실패하면 같은 모델을 CPU에서 실행해요."
+      : "이 환경에서는 WebGPU를 사용할 수 없어 같은 정밀 모델을 CPU에서 실행해요.";
+  } catch {
+    if (select.value === "webgpu") message.textContent = "GPU 실행을 확인하지 못했어요. 필요한 경우 같은 정밀 모델을 CPU에서 실행해요.";
+  }
+}
+
 function editingSettings() {
   const autoCaptions = view.captions.checked;
   const glossary = autoCaptions ? [...new Set(view["caption-glossary"].value.split(/[,，\n]+/u)
@@ -912,6 +944,7 @@ function editingSettings() {
     asrGlossaryMode: autoCaptions && !state.sourceSrt && view["asr-glossary-hint"]?.checked ? "decoder" : "review-only",
     language: view["audio-language"].value || "auto",
     profile: view["caption-profile"].value,
+    asrBackend: state.sourceSrt ? "auto" : view["asr-backend"]?.value || "auto",
     captionStyle: {
       position: view["caption-position"].value,
       font: view["caption-font"].value,
@@ -1076,6 +1109,7 @@ function resultCard(clip, index) {
     info.append(element("p", "result-time", `원본 ${formatTime(clip.start)} – ${formatTime(clip.end)} · ${Math.round(clip.duration || clip.end - clip.start)}초`));
   }
   if (clip.selectionReason) info.append(element("p", "result-time", clip.selectionReason));
+  if (clip.headlineText === "") info.append(element("p","result-time","영상 상단 제목 없음"));
   const links = element("div", "result-actions");
   links.append(makeDownload("MP4 다운로드", url, clip.filename));
   if (clip.srt) links.append(makeDownload("SRT 다운로드", objectUrl(clip.srt), clip.filename.replace(/\.mp4$/i, ".srt")));
@@ -1123,10 +1157,13 @@ function updateHistoryAvailability() {
     view["result-redraft-settings"].hidden = !displayedResult?.editRevision;
     view["result-redraft"].disabled = busy;
     view["result-redraft-profile"].disabled = busy;
+    if (view["result-redraft-backend"]) view["result-redraft-backend"].disabled = busy;
     view["result-redraft-cancel"].hidden = !redraftController;
     if (redraftProfileJob !== displayedResult?.id) {
       redraftProfileJob = displayedResult?.id;
       view["result-redraft-profile"].value = savedRecognitionProfile(displayedResult?.editRevision);
+      if (view["result-redraft-backend"]) view["result-redraft-backend"].value = displayedResult?.editRevision?.settings?.asrBackend || "auto";
+      syncAsrDevice(view["result-redraft-backend"],view["result-redraft-profile"].value);
     }
   }
   if (view["result-auto-check"]) {
@@ -1530,6 +1567,10 @@ function restoreDraftSettings(options, preset) {
     (!options.headlineMode && options.headline) ? "manual" : "automatic";
   if (view["portrait-auto-headline"]) view["portrait-auto-headline"].checked = Boolean(options.portraitAutoHeadline);
   if (view["asr-glossary-hint"]) view["asr-glossary-hint"].checked = options.asrGlossaryMode === "decoder";
+  if (view["asr-backend"]) {
+    view["asr-backend"].value = options.asrBackend || "auto";
+    void showAsrDeviceNote();
+  }
   view.captions.checked = options.autoCaptions;
   view["caption-highlight"].checked = style.highlight;
   view["bgm-enabled"].checked = Boolean(options.backgroundMusic?.enabled);
@@ -1554,6 +1595,10 @@ async function restoreSavedDraft() {
       setError("이 원본 파일에 저장한 검토본이 없어요.");
       return;
     }
+    if (renderer.verifyBrowserSource && !await renderer.verifyBrowserSource(source,saved.draft.source)) {
+      setError("이 검토본에 사용한 원본과 다른 파일이에요. 같은 원본 파일을 선택하세요.");
+      return;
+    }
     restoreDraftSettings(saved.options, preset);
     const draft = await renderer.restoreSourceVideoStart(source, saved.draft);
     await openCaptionDraft(source,renderer,draft,saved.options,saved.saveNonce);
@@ -1569,9 +1614,8 @@ async function reviewSavedResult() {
   if (!job?.editRevision || !job.reviewed || state.busy || updatingSavedJob || restoringResult) return;
   setBusy(true);
   try {
-    const [source, renderer] = await Promise.all([
-      loadAutoUpdateSource(job.editRevision.source.fingerprint),import("./browser-render.js"),
-    ]);
+    const renderer = await import("./browser-render.js");
+    const source = await loadAutoUpdateSource(renderer.browserSourceKey?.(job.editRevision.source) ?? job.editRevision.source.fingerprint);
     if (!source) throw new Error("연결한 원본을 열지 못했어요. 같은 원본 파일을 다시 선택해 주세요.");
     const draft = await renderer.restoreSourceVideoStart(source,structuredClone(job.editRevision));
     await openCaptionDraft(source,renderer,draft,savedDraftOptions(job,draft));
@@ -1598,6 +1642,7 @@ async function redraftSavedResult(file) {
   const job = displayedResult;
   if (!job?.editRevision || state.busy || updatingSavedJob || restoringResult) return;
   const profile = view["result-redraft-profile"].value;
+  const asrBackend = view["result-redraft-backend"]?.value || "auto";
   const isConnected = connectedJobs.some(project => project.id === resultAutoId(job));
   if (!file && !isConnected) {
     view["result-redraft-input"].click();
@@ -1609,21 +1654,23 @@ async function redraftSavedResult(file) {
   setBusy(true);
   setStorageStatus("같은 원본인지 확인하고 있어요.");
   try {
-    const [source,renderer] = await Promise.all([
-      file || loadAutoUpdateSource(job.editRevision.source.fingerprint), import("./browser-render.js"),
-    ]);
+    const renderer = await import("./browser-render.js");
+    const sourceDescriptor = job.editRevision.source;
+    const source = file || await loadAutoUpdateSource(renderer.browserSourceKey?.(sourceDescriptor) ?? sourceDescriptor.fingerprint);
     controller.signal.throwIfAborted();
     if (!source) {
       connectedJobs = connectedJobs.filter(project => project.id !== resultAutoId(job));
       setStorageStatus("연결한 원본을 열지 못했어요. 새 초안 버튼을 다시 눌러 이 작업에 사용한 파일을 선택하세요.",true);
       return;
     }
-    if (await renderer.fingerprintBrowserSource(source) !== job.editRevision.source.fingerprint) {
+    const matched = renderer.verifyBrowserSource ? await renderer.verifyBrowserSource(source,sourceDescriptor)
+      : await renderer.fingerprintBrowserSource(source) === sourceDescriptor.fingerprint;
+    if (!matched) {
       throw new Error("이 결과에 사용한 원본과 다른 파일이에요. 작업에 사용한 원본을 선택하세요.");
     }
     controller.signal.throwIfAborted();
     const draft = await renderer.retranscribeBrowserDraft(source,structuredClone(job.editRevision),{
-      profile,signal:controller.signal,onProgress(stage,percent) {
+      profile,asrBackend,signal:controller.signal,onProgress(stage,percent) {
         if (!controller.signal.aborted && Number.isFinite(percent)) {
           setStorageStatus(`${stages[stage] || "같은 구간의 음성을 다시 인식하고 있어요"} · ${Math.round(percent)}%`);
         }
@@ -1779,6 +1826,7 @@ view["result-restore-input"]?.addEventListener("change", ({target}) => {
 view["result-reexport"]?.addEventListener("click", () => view["result-reexport-input"].click());
 view["result-review"]?.addEventListener("click", reviewSavedResult);
 view["result-redraft"]?.addEventListener("click", () => { void redraftSavedResult(); });
+view["result-redraft-profile"]?.addEventListener("change", () => syncAsrDevice(view["result-redraft-backend"],view["result-redraft-profile"].value));
 view["result-redraft-cancel"]?.addEventListener("click", () => redraftController?.abort());
 view["result-redraft-input"]?.addEventListener("change", ({target}) => {
   const file = target.files?.[0];
@@ -1810,6 +1858,8 @@ if (autoUpdateToggle) {
   view["caption-review"].addEventListener("close", () => { void checkAutomaticUpdates(); });
 }
 view.captions.addEventListener("change", updateCount);
+view["asr-backend"]?.addEventListener("change",showAsrDeviceNote);
+view["caption-profile"].addEventListener("change",showAsrDeviceNote);
 view["bgm-enabled"].addEventListener("change", () => {
   if (!view["bgm-enabled"].checked) stopMusicPreview();
   updateMusicOptions();

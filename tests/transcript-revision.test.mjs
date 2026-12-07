@@ -43,10 +43,11 @@ test("coverage uses only accepted source windows and flags incomplete meaning",(
     {from:30,until:90,status:"failed"}],120);
   assert.equal(coverage.coveredSeconds,30);
   assert.equal(coverage.percent,25);
-  const evidence = highlightEvidence([12,18],[{id:"q",start:12.2,end:14,text:"그런데 언제 되나요?"},
-    {id:"r",start:19,end:20,text:"다만 조건은 달라요."}],{reason:"question-and-answer",coverage:25});
+  const evidence = highlightEvidence([12,18],[{id:"q",start:12.2,end:14,text:"그런데 신청은 언제 되나요?"},
+    {id:"r",start:19,end:20,text:"다만 신청 조건은 달라요."}],{reason:"question-and-answer",coverage:25});
   assert.deepEqual(evidence.riskCodes,["needs-prior-context","answer-not-confirmed","exception-or-correction-nearby"]);
   assert.equal(evidence.evidenceLevel,"speech-heuristics");
+  assert.equal(evidence.reasonCode,"transcript-context");
 });
 
 test("optional source API restricts identifiers and reports revision conflict",async () => {

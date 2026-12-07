@@ -48,21 +48,27 @@ export function placeSourceSpeech(reads, batches) {
     const words = cue.words?.map(word => ({...word,
       start:Number.isFinite(word.start) ? start + word.start : null,
       end:Number.isFinite(word.end) ? start + word.end : null}));
-    return [{read:index,cue:{...cue,start:cueStart,end:cueEnd,words}}];
+    return [{read:index,inset:Math.min(middle - start,end - middle),cue:{...cue,start:cueStart,end:cueEnd,words}}];
   })).sort((a,b) => a.cue.start - b.cue.start || a.cue.end - b.cue.end);
 
   const cues = [];
   const comparableText = text => text.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+  const critical = cue => [cue.text.match(/\d+(?:[.,]\d+)?(?:\s?[%％])?/gu)?.join("|") || "",
+    /(?:^|\s)(?:안|못)\s|(?:없|않|아니|불가|철회|금지)|\b(?:not|never|cannot)\b/iu.test(cue.text)];
+  const aligned = cue => (cue.words || []).filter(word => Number.isFinite(word.start) && Number.isFinite(word.end)).length;
   for (const item of positioned) {
     const previous = cues.at(-1);
     if (previous && previous.read !== item.read) {
       const overlap = Math.min(previous.cue.end,item.cue.end) - item.cue.start;
       const shorter = Math.min(previous.cue.end - previous.cue.start,item.cue.end - item.cue.start);
-      if (overlap >= .7 * shorter) {
+      const one = previous.cue.speakerId ?? previous.cue.speaker;
+      const two = item.cue.speakerId ?? item.cue.speaker;
+      if (overlap >= .7 * shorter && (one == null || two == null || one === two)) {
         const first = comparableText(previous.cue.text);
         const second = comparableText(item.cue.text);
-        if (first && second && (first.includes(second) || second.includes(first))) {
-          const aligned = cue => (cue.words || []).filter(word => Number.isFinite(word.start) && Number.isFinite(word.end)).length;
+        const facts = critical(previous.cue);
+        const equivalent = critical(item.cue).every((part,i) => part === facts[i]);
+        if (equivalent && first && second && (first.includes(second) || second.includes(first))) {
           const rank = aligned(item.cue) - aligned(previous.cue);
           const decision = rank > 0 || (rank === 0 && (second.length > first.length ||
             (second === first && item.cue.end > previous.cue.end)));
@@ -72,6 +78,19 @@ export function placeSourceSpeech(reads, batches) {
           continue;
         }
         const mark = cue => ({...cue,flags:[...new Set([...(cue.flags || []), "전사 창 경계에서 인식이 다름 · 원음 확인"])]});
+        const longer = Math.max(previous.cue.end - previous.cue.start,item.cue.end - item.cue.start);
+        if (overlap >= .8 * longer) {
+          // These reads disagree about the same interval. Keep both readings without overlapping subtitle cards.
+          const firstSupport = aligned(previous.cue);
+          const secondSupport = aligned(item.cue);
+          const preferThis = secondSupport > firstSupport || (secondSupport === firstSupport && item.inset > previous.inset);
+          const chosen = preferThis ? item : previous;
+          const other = preferThis ? previous : item;
+          const {text,start,end,windowId} = other.cue;
+          const boundaryAlternatives = [...(chosen.cue.boundaryAlternatives || []),{text,sourceStart:start,sourceEnd:end,windowId}];
+          cues[cues.length - 1] = {...chosen,cue:{...mark(chosen.cue),boundaryAlternatives}};
+          continue;
+        }
         previous.cue = mark(previous.cue);
         item.cue = mark(item.cue);
       }

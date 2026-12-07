@@ -1,3 +1,5 @@
+import {browserSourceKey} from "./source-identity.mjs";
+
 export const TRANSCRIPT_SCHEMA_VERSION = 2;
 export const TRANSCRIPT_TIMEBASE = "source-seconds";
 const EPSILON = .000001;
@@ -9,12 +11,13 @@ function span(start, end, duration) {
   return Number.isFinite(start) && Number.isFinite(end) && start >= -EPSILON && end > start && end <= duration + EPSILON;
 }
 
-export function createTranscriptDocument(source, {rawAsrRef = null, cues = [], origin = "asr", revision = 1} = {}) {
+export function createTranscriptDocument(source, {rawAsrRef = null, cues = [], origin = "asr", revision = 1, alignmentRevision = 0} = {}) {
   if (!source?.fingerprint || !Number.isFinite(source.duration) || source.duration <= 0) {
     throw new TypeError("전사에 연결된 원본을 확인할 수 없어요.");
   }
   const selectedAudioTrack = source.selectedAudioTrack ?? null;
-  const sourceRevision = `${source.fingerprint}:${selectedAudioTrack ?? "none"}`;
+  const sourceId = browserSourceKey(source);
+  const sourceRevision = `${sourceId}:${selectedAudioTrack ?? "none"}`;
   const seen = new Set();
   const segments = cues.flatMap((cue, index) => {
     if (!span(cue.start, cue.end, source.duration) || typeof cue.text !== "string" || !cue.text.trim()) return [];
@@ -40,10 +43,13 @@ export function createTranscriptDocument(source, {rawAsrRef = null, cues = [], o
         : words.length && words.every(word => word.sourceStart !== null) ? "aligned" : "estimated"),
       ...(cue.speakerId == null ? {} : {speakerId:cue.speakerId}),
       ...(cue.windowId ? {windowId:cue.windowId} : {}),
+      ...(cue.refinementCandidate ? {refinementCandidate:cue.refinementCandidate} : {}),
+      ...(cue.boundaryAlternatives?.length ? {boundaryAlternatives:cue.boundaryAlternatives} : {}),
+      ...(cue.timingReview?.checked ? {timingReview:cue.timingReview} : {}),
       ...(cue.flags?.length ? {flags:cue.flags} : {})}];
   }).sort((left, right) => left.sourceStart - right.sourceStart || left.sourceEnd - right.sourceEnd);
-  return {schemaVersion:TRANSCRIPT_SCHEMA_VERSION, sourceId:source.fingerprint, sourceRevision,
-    transcriptRevision:revision, alignmentRevision:0, timebase:TRANSCRIPT_TIMEBASE,
+  return {schemaVersion:TRANSCRIPT_SCHEMA_VERSION, sourceId, sourceRevision,
+    transcriptRevision:revision, alignmentRevision, timebase:TRANSCRIPT_TIMEBASE,
     source:{duration:source.duration, videoStart:source.videoStart ?? null, selectedAudioTrack}, rawAsrRef, segments};
 }
 

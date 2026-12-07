@@ -37,3 +37,15 @@ test("adjacent reads keep the more complete overlapping phrase", () => {
   assert.equal(speech.length, 1);
   assert.equal(speech[0].text, "핵심 원인이 여기에 있습니다.");
 });
+
+test("overlapping reads preserve a changed number as a distinct reviewable reading", () => {
+  const reads = planSourceSpeech(40,1,"full",null,30);
+  const speech = placeSourceSpeech(reads,[
+    [{start:23.4,end:24.5,text:"성장률은 3.5%였습니다.",windowId:"left"}],
+    [{start:.17,end:1.25,text:"성장률은 35%였습니다.",windowId:"right"}],
+  ]);
+  assert.equal(speech.length,1);
+  assert.deepEqual(new Set([speech[0].text,speech[0].boundaryAlternatives[0].text]),
+    new Set(["성장률은 3.5%였습니다.","성장률은 35%였습니다."]));
+  assert.notEqual(speech[0].windowId,speech[0].boundaryAlternatives[0].windowId);
+});

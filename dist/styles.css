@@ -535,6 +535,25 @@ progress::-moz-progress-bar { background: var(--purple); }
 .review-previous-cues ul { display: grid; gap: 6px; max-height: 13rem; margin: 8px 0 0; padding: 0; overflow: auto; list-style: none; }
 .review-previous-cues li { display: grid; justify-items: start; border-top: 1px solid var(--line); padding: 4px; }
 .review-previous-cues li p { font-size: .88rem; }
+.review-evidence, .review-word-evidence, .review-variant {
+  margin: 8px 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
+}
+.review-evidence summary, .review-word-evidence summary, .review-variant summary {
+  color: var(--secondary); cursor: pointer; font-size: .86rem;
+}
+.review-evidence .review-tools { margin-top: 5px; }
+.review-risk-list { margin: 4px 0; padding-inline-start: 1.2em; color: var(--secondary); font-size: .8rem; overflow-wrap: anywhere; }
+.review-retry-profile { display: inline-flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: .82rem; }
+.review-retry-profile select { max-width: 100%; color: var(--text); background: var(--field); }
+.review-word-list { max-height: 14rem; margin: 4px 0; padding: 0; overflow: auto; list-style: none; }
+.review-word-list li, .review-variant > div {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center;
+  padding: 5px 0; border-top: 1px solid var(--subtle-line); overflow-wrap: anywhere;
+}
+.review-word-list li strong { font-size: .84rem; }
+.review-variant > div p { flex: 1 0 100%; }
+.review-variant > div:first-of-type { margin-top: 5px; }
+.review-word-evidence .check-label { margin-top: 4px; }
 .result-auto-settings { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--line); }
 .result-auto-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 11px; }
 .result-auto-toggle { display: inline-flex; min-height: 30px; align-items: center; gap: 6px; color: var(--secondary); font-size: 13px; font-weight: 650; }
