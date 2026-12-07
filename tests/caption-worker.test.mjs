@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {blockCues,speechBlocks} from "../dist/caption-worker.mjs";
+import {blockCues,hasWhisperWordTiming,shortResponseCue,speechBlocks} from "../dist/caption-worker.mjs";
 const sampleRate = 16_000;
 const offset = 3;
 const duration = 5;
@@ -99,4 +99,27 @@ test("word timing in silence is not treated as aligned and loose timing stays in
   assert.equal(result[0].start, 3.92);
   assert.equal(result[0].end, 6.08);
   assert.equal(result[0].words, undefined);
+});
+
+test("advertise word alignment only when each configured decoder layer emits attention", () => {
+  const heads = [[5, 3], [5, 9], [8, 0], [9, 0], [10, 5]];
+  const available = Array.from({length:12},(_,index) => `cross_attentions.${index}`);
+  assert.equal(hasWhisperWordTiming(heads,available),true);
+  assert.equal(hasWhisperWordTiming(heads,available.filter(name => !name.endsWith(".8"))),false);
+  assert.equal(hasWhisperWordTiming([],available),false);
+});
+
+test("a wider retry yields only short text with independently timed overlap on the original clock", () => {
+  const window = {from:sampleRate,until:2.25 * sampleRate,start:1.4 * sampleRate,end:1.55 * sampleRate};
+  const result = (text,timestamp) => ({text,chunks:[{text,timestamp}]});
+  const response = shortResponseCue(result("네.",[.4,.55]),window);
+  assert.equal(response.text,"네.");
+  assert.equal(response.start,1.4);
+  assert.equal(response.end,1.55);
+  assert.equal(response.words,undefined);
+  assert.equal(shortResponseCue(result("네.",[.9,1.1]),window),null);
+  assert.equal(shortResponseCue(result("네.",[.2,null]),window),null);
+  assert.equal(shortResponseCue(result("감사합니다.",[.4,.55]),window),null);
+  assert.equal(shortResponseCue(result("[박수]",[.4,.55]),window),null);
+  assert.equal(shortResponseCue({...result("네.",[.4,.55]),text:"모델이 만든 다른 문장"},window),null);
 });

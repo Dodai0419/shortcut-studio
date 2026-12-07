@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {transcribeWindows} from "../dist/caption-transcribe.mjs";
+import {refineCaptionAudio,recheckCaptionAudio,transcribeWindows} from "../dist/caption-transcribe.mjs";
 
 const original = [{start:0,end:.7,text:"앞서 들린 말"}];
 const windows = ["first","second","third"].map((id,index) => ({id,start:index,end:index + 1,read:() => new Float32Array(16_000)}));
@@ -69,6 +69,59 @@ test("precision priority never silently substitutes a smaller model", async () =
   assert.deepEqual(task.requests.map(item => item.profile),["precise"]);
   assert.equal(result[0].error.code,"model-memory");
   assert.deepEqual(result.map(item => item.status),["failed","blocked","blocked"]);
+});
+
+test("experimental Small GPU refusal retains the requested revision and records the actual CPU backend", async () => {
+  const task = fixtures((request,send) => request.backend === "webgpu"
+    ? send({type:"failed",code:"webgpu-unavailable",stage:"initializing-model",provenance:{capabilityReasons:["webgpu-buffer-limit"]}})
+    : send({type:"result",status:"succeeded",cues:original,provenance:{backend:"wasm",actualProfile:request.profile}}));
+  const report = await transcribeWindows(windows.slice(0,1),{profile:"precise",backend:"webgpu",workerFactory:task.workerFactory});
+  assert.deepEqual(task.requests.map(item => [item.profile,item.backend]),[["precise","webgpu"],["precise","wasm"]]);
+  const provenance = report.windows[0].provenance;
+  assert.equal(provenance.plannedModelRevision,"2d67713f236afa48a18992566e7647f6ca848e13");
+  assert.equal(provenance.backend,"wasm");
+  assert.deepEqual(provenance.fallbackCapabilityReasons,["webgpu-buffer-limit"]);
+  assert.deepEqual(provenance.attempts[0].capabilityReasons,["webgpu-buffer-limit"]);
+});
+
+test("selected audio refinement keeps the strong model and validates the 12 second limit before inference", async () => {
+  const task = fixtures((request,send) => send({type:"result",status:"succeeded",cues:original,candidate:"확인"}));
+  const options = {backend:"wasm",workerFactory:task.workerFactory};
+  const result = await refineCaptionAudio(windows[0],options);
+  assert.deepEqual(result.cues,original);
+  assert.equal(result.provenance.requestedProfile,"precise");
+  const tooLong = await refineCaptionAudio(new Float32Array(12 * 16_000 + 1),options);
+  assert.equal(tooLong.error.code,"source-audio-unreadable");
+  assert.equal(tooLong.error.retryable,false);
+  assert.equal(await recheckCaptionAudio(windows[0],{...options,profile:"precise",glossary:["확인"]}),"확인");
+  assert.deepEqual(task.requests.map(item => [item.profile,item.purpose]),[["precise","refinement"],["precise","recheck"]]);
+});
+
+test("audio diagnostics report native channel sample rates and the normalized mono source clock", async () => {
+  const task = fixtures((_,send) => send({type:"result",status:"no-speech",cues:[]}));
+  const audio = [{id:"mono-44k",start:2.4,pcm:new Float32Array(44_100),sampleRate:44_100},
+    {id:"stereo-48k",start:4.7,pcm:new Float32Array(16_000),sampleRate:16_000,diagnosticSampleRate:48_000,
+      channels:[Float32Array.of(.1,-.1),Float32Array.of(-.1,.1)]}];
+  const {windows:results} = await transcribeWindows(audio,{workerFactory:task.workerFactory});
+  assert.deepEqual(task.requests.map(item => item.pcm.length),[16_000,16_000]);
+  const [mono,stereo] = results.map(item => item.provenance.audioDiagnostics);
+  assert.deepEqual([mono.sampleRate,mono.sourceStart],[16_000,2.4]);
+  assert.deepEqual([stereo.sampleRate,stereo.sourceStart,stereo.suspiciousSilence],[48_000,4.7,true]);
+});
+
+test("each attempt measures observed stages separately from the original audio read", async () => {
+  const task = fixtures((_,send) => {
+    for (const stage of ["detecting-speech","loading-model","initializing-model","encoding","transcribing","encoding","postprocessing"]) {
+      send({type:"progress",stage,progress:0});
+    }
+    send({type:"result",status:"succeeded",cues:original});
+  });
+  const {windows:[result]} = await transcribeWindows(windows.slice(0,1),{workerFactory:task.workerFactory});
+  const [{stageMs,durationMs}] = result.provenance.attempts;
+  assert.ok(result.provenance.audioReadMs >= 0);
+  assert.deepEqual(Object.keys(stageMs),["starting","detecting-speech","loading-model","initializing-model","encoding","transcribing","postprocessing"]);
+  assert.ok(Object.values(stageMs).every(ms => ms >= 0));
+  assert.ok(Math.abs(Object.values(stageMs).reduce((total,ms) => total + ms,0) - durationMs) <= Object.keys(stageMs).length);
 });
 
 test("cancellation retains committed windows and rejects stale worker messages", async () => {

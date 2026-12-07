@@ -5,12 +5,12 @@ import {inspectAudioWindow} from "./asr-audio.mjs";
 import {VAD_VERSION} from "./vad-policy.mjs";
 
 const GPU_WORKER_AUDIO_LIMIT = 105 * SAMPLE_RATE;
-const RECHECK_AUDIO_LIMIT = 12 * SAMPLE_RATE;
+const SELECTIVE_AUDIO_LIMIT = 12 * SAMPLE_RATE;
 const DEADLINES = {source:120_000,starting:90_000,"detecting-speech":120_000,
   "loading-model":120_000,"initializing-model":180_000,encoding:150_000,
   transcribing:150_000,"gpu-transcribing":70_000,postprocessing:60_000,attempt:900_000,job:3_600_000};
 let jobSequence = 0;
-export const ASR_EXECUTION_REVISION = "asr-window-v2-3.7.2-silero-r2";
+export const ASR_EXECUTION_REVISION = "asr-window-v3-3.7.2-silero-r3";
 
 function prepareAudio(input) {
   if (input == null) return new Float32Array();
@@ -103,7 +103,7 @@ export async function transcribeWindows(windows,{
     runtimeVersion:ASR_RUNTIME_VERSION,vadVersion:VAD_VERSION,language,purpose,glossaryMode};
   let worker, workerBackend, workerSamples = 0, candidateIndex = 0;
   let chosenBackend = plan.candidates[0].backend;
-  let fallbackReason;
+  let fallbackReason, fallbackCapabilityReasons;
   const callerSignal = signal;
   const taskController = new AbortController();
   const cancelTask = () => taskController.abort(callerSignal.reason);
@@ -131,17 +131,21 @@ export async function transcribeWindows(windows,{
           throw new AsrWindowError("runtime-unavailable",{stage:"starting",shared:true,retryable:false,provenance:record});
         }
         let pcm, audioDiagnostics;
+        const audioReadStart = performance.now();
         try {
           const input = await asyncDeadline(() => window.read(signal),{signal,timeout:deadlines.source,
             timeoutError:new AsrWindowError("source-audio-unreadable",{stage:"source"})});
           pcm = prepareAudio(input);
-          audioDiagnostics = inspectAudioWindow({channels:input?.channels || [pcm],
-            sampleRate:input?.diagnosticSampleRate ?? input?.sampleRate ?? SAMPLE_RATE,sourceStart:window.start});
+          audioDiagnostics = inspectAudioWindow({channels:input?.channels ?? [pcm],
+            sampleRate:input?.channels ? input.diagnosticSampleRate ?? input.sampleRate ?? SAMPLE_RATE : SAMPLE_RATE,sourceStart:window.start});
         } catch (failure) {
           if (signal?.aborted || failure?.name === "AbortError") throw failure;
           throw new AsrWindowError("source-audio-unreadable",{stage:"source",retryable:failure?.retryable,provenance:record});
         }
-        if (purpose === "recheck" && pcm.length > RECHECK_AUDIO_LIMIT) throw new AsrWindowError("source-audio-unreadable",{stage:"source"});
+        const audioReadMs = Math.round(performance.now() - audioReadStart);
+        if (["recheck","refinement"].includes(purpose) && pcm.length > SELECTIVE_AUDIO_LIMIT) {
+          throw new AsrWindowError("source-audio-unreadable",{stage:"source",retryable:false});
+        }
         const attempts = [];
         let downloadRetries = 0;
         for (;;) {
@@ -150,10 +154,24 @@ export async function transcribeWindows(windows,{
           const attemptId = `${jobId}:${window.id}:${attempts.length + 1}`;
           const attemptStart = performance.now();
           const metadata = {...record,attemptId,plannedProfile:spec.profile,plannedModel:spec.id,plannedModelRevision:spec.revision,
-            plannedBackend:chosenBackend,pcmSamples:pcm.length,inputSampleRate:SAMPLE_RATE,audioDiagnostics,fallbackReason};
+            plannedBackend:chosenBackend,pcmSamples:pcm.length,inputSampleRate:SAMPLE_RATE,audioReadMs,audioDiagnostics,fallbackReason,fallbackCapabilityReasons};
           let currentStage = "starting", observedModel;
+          let phaseStart = attemptStart;
+          const phases = new Map();
+          function endPhase(now) {
+            phases.set(currentStage,(phases.get(currentStage) ?? 0) + now - phaseStart);
+            phaseStart = now;
+          }
+          function elapsed() {
+            const end = performance.now();
+            endPhase(end);
+            return {durationMs:Math.round(end - attemptStart),stageMs:Object.fromEntries([...phases].map(([stage,ms]) => [stage,Math.round(ms)]))};
+          }
           const notify = data => {
-            currentStage = data.stage;
+            if (data.stage !== currentStage && typeof data.stage === "string") {
+              endPhase(performance.now());
+              currentStage = data.stage;
+            }
             observedModel = data.provenance ?? observedModel;
             workerBackend = data.backend ?? workerBackend;
             const amount = data.progress ?? 0;
@@ -172,27 +190,29 @@ export async function transcribeWindows(windows,{
             const actual = response.provenance || {};
             workerBackend = actual.backend ?? workerBackend;
             if (workerBackend === "webgpu") workerSamples += pcm.length;
-            attempts.push({attemptId,status:"completed",backend:actual.backend,profile:spec.profile,durationMs:Math.round(performance.now() - attemptStart)});
+            attempts.push({attemptId,status:"completed",backend:actual.backend,profile:spec.profile,...elapsed()});
             onProgress?.({stage:"transcribing",progress:Math.floor(clipIndex / clipCount * 100),clipIndex,clipCount,windowId:window.id,profile:spec.profile});
             return {status:response.status || (response.cues?.length || response.candidate ? "succeeded" : "no-speech"),
               cues:response.cues || [],candidate:response.candidate,
               provenance:{...metadata,...actual,attempts,attemptCount:attempts.length}};
           } catch (error) {
-            const attemptedBackend = workerBackend || chosenBackend;
+            const attemptedBackend = workerBackend || (error?.code === "webgpu-unavailable" ? "webgpu" : chosenBackend);
             stopWorker();
             if (signal?.aborted || error?.name === "AbortError") {
               const timedOut = signal.reason?.name === "TimeoutError";
               attempts.push({attemptId,status:timedOut ? "failed" : "cancelled",stage:currentStage,backend:attemptedBackend,
-                profile:spec.profile,durationMs:Math.round(performance.now() - attemptStart)});
+                profile:spec.profile,...elapsed()});
               throw new AsrWindowError(timedOut ? "job-timeout" : "asr-decode-failed",{stage:currentStage,
                 provenance:{...metadata,...observedModel,attempts,attemptCount:attempts.length}});
             }
             const code = error?.code || "asr-decode-failed";
+            const capabilityReasons = error?.provenance?.capabilityReasons;
             attempts.push({attemptId,status:"failed",code,stage:error?.stage,backend:attemptedBackend,profile:spec.profile,
-              durationMs:Math.round(performance.now() - attemptStart)});
+              ...(capabilityReasons?.length ? {capabilityReasons} : {}),...elapsed()});
             if (code === "webgpu-unavailable" && chosenBackend !== "wasm") {
               chosenBackend = "wasm";
               fallbackReason = code;
+              fallbackCapabilityReasons = capabilityReasons;
               announce("asr-backend-fallback","같은 음성 모델을 CPU에서 이어서 실행해요.",window.id,spec,clipIndex,clipCount);
             } else if (["asr-download-failed","asr-download-timeout"].includes(code) && downloadRetries < 1) {
               downloadRetries++;
@@ -225,11 +245,17 @@ export async function transcribeClips(clips,options) {
 }
 
 /** Re-listen without modifying original cues or claiming word timing. */
-export async function recheckCaptionAudio(audio,{glossary,language = "ko",...options} = {}) {
+export async function recheckCaptionAudio(audio,{glossary,language = "ko",profile = "quality",...options} = {}) {
   if (!Array.isArray(glossary)) throw new TypeError("다시 들을 용어를 배열로 입력해 주세요.");
   if (!normalizeGlossary(glossary,{maxTerms:12,maxCharacters:120}).length) throw new TypeError("다시 들을 용어를 한 개 이상 입력해 주세요.");
-  const report = await transcribeWindows([audio],{...options,language,profile:"quality",purpose:"recheck",allowFallback:false,glossary});
+  const report = await transcribeWindows([audio],{...options,language,profile,purpose:"recheck",allowFallback:false,glossary});
   if (report.status === "cancelled") throw options.signal?.reason ?? new DOMException("음성 인식이 취소됐습니다.","AbortError");
   if (report.status === "failed") throw new AsrWindowError(report.windows[0]?.error?.code || "asr-unavailable");
   return report.windows[0]?.candidate || "";
+}
+
+/** Produce a timed second opinion for one short window. Callers decide whether to apply it. */
+export async function refineCaptionAudio(audio,{profile = "precise",...options} = {}) {
+  const report = await transcribeWindows([audio],{...options,profile,purpose:"refinement",allowFallback:false});
+  return report.windows[0];
 }

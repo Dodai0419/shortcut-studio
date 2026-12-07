@@ -1,11 +1,11 @@
 import {ASR_SAMPLE_RATE} from "./asr-profiles.mjs";
 
-export const VAD_VERSION = "silero-6.3-hysteresis-r2";
+export const VAD_VERSION = "silero-6.3-hysteresis-r3";
 export const VAD_FRAME_SAMPLES = 512;
 
 export function segmentSpeech(frames, {sampleRate = ASR_SAMPLE_RATE,frameSamples = VAD_FRAME_SAMPLES,length = frames.length * frameSamples,
   enterThreshold = .58,exitThreshold = .35,minConfidentMs = 256,minSilenceMs = 240,shortSpeechRecovery = true} = {}) {
-  const spans = [], rejectedSpans = [];
+  const spans = [], shortSpans = [], rejectedSpans = [];
   let start = -1, lastSpeech = 0, strong = 0, peak = 0, speechRms = 0, firstFrame = 0, lastFrame = 0;
   const samples = ms => ms * sampleRate / 1000;
   const energy = index => Number.isFinite(frames[index]?.rms) ? frames[index].rms : 0;
@@ -18,7 +18,11 @@ export function segmentSpeech(frames, {sampleRate = ASR_SAMPLE_RATE,frameSamples
     const recover = shortSpeechRecovery && strong >= samples(128) && peak >= .88 &&
       speechRms >= .004 && speechRms >= Math.max(.004,backgroundRms * 1.65);
     if (strong >= samples(minConfidentMs) || recover) spans.push([start,lastSpeech]);
-    else rejectedSpans.push({start,end:lastSpeech,peak,reason:"short-or-weak",speechRms});
+    const evidence = {start,end:lastSpeech,peak,speechRms,backgroundRms,confidentSamples:strong};
+    if (strong < samples(minConfidentMs)) {
+      if (recover) shortSpans.push(evidence);
+      else rejectedSpans.push({...evidence,reason:"short-or-weak"});
+    }
     start = -1;
     strong = peak = speechRms = 0;
   }
@@ -40,7 +44,17 @@ export function segmentSpeech(frames, {sampleRate = ASR_SAMPLE_RATE,frameSamples
     } else if (start >= 0 && end - lastSpeech >= samples(minSilenceMs)) close();
   }
   close();
-  return {spans,rejectedSpans,coverage:spans.reduce((sum,[from,to]) => sum + to - from,0) / Math.max(1,length)};
+  return {spans,shortSpans,rejectedSpans,coverage:spans.reduce((sum,[from,to]) => sum + to - from,0) / Math.max(1,length)};
+}
+
+/** Select one isolated short response for a wider-context second decode. */
+export function shortSpeechRetry({shortSpans,rejectedSpans},length) {
+  const rate = ASR_SAMPLE_RATE;
+  const candidates = shortSpans.concat(rejectedSpans).filter(span => span.confidentSamples >= .096 * rate &&
+    span.end - span.start <= .45 * rate && span.peak >= .90 && span.speechRms >= Math.max(.006,2 * span.backgroundRms));
+  const focus = candidates.sort((left,right) => right.peak - left.peak || right.confidentSamples - left.confidentSamples)[0];
+  if (!focus) return null;
+  return {from:Math.max(0,focus.start - .48 * rate),until:Math.min(length,focus.end + .70 * rate),start:focus.start,end:focus.end};
 }
 
 /** Add recognition padding, preferring a nearby pause before a hard block bound. */

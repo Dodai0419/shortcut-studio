@@ -3,9 +3,9 @@ import test from "node:test";
 import {normalizeGlossary,buildWhisperPrompt} from "../dist/asr-glossary.mjs";
 import {decodeWhisperBlock,stripWhisperPrompt} from "../dist/whisper-decode-adapter.mjs";
 import {probeAsrCapabilities} from "../dist/asr-capabilities.mjs";
-import {ASR_PROFILES} from "../dist/asr-profiles.mjs";
+import {ASR_PROFILES,resolveAsrPlan} from "../dist/asr-profiles.mjs";
 import {inspectAudioWindow} from "../dist/asr-audio.mjs";
-import {segmentSpeech,speechBlocks} from "../dist/vad-policy.mjs";
+import {segmentSpeech,speechBlocks,shortSpeechRetry} from "../dist/vad-policy.mjs";
 
 const generationConfig = {decoder_start_token_id:11,lang_to_id:{"<|ko|>":12},task_to_id:{transcribe:13},no_timestamps_token_id:14};
 const tokenizer = {
@@ -78,6 +78,28 @@ test("device presence probes do not claim a model exposes real word timing", asy
   assert.equal(quality.wordTiming,null);
 });
 
+test("Small GPU uses only explicit opt-in and a checked hardware adapter with sufficient limits", async () => {
+  const mib = 1024 * 1024;
+  const modelSpec = ASR_PROFILES.precise;
+  const plan = backend => resolveAsrPlan({qualityMode:"precise",backend}).candidates.map(spec => [spec.profile,spec.backend]);
+  assert.deepEqual(plan("auto"),[["precise","wasm"]]);
+  assert.deepEqual(plan("webgpu"),[["precise","webgpu"]]);
+  const hardware = {info:{architecture:"hardware"},limits:{maxStorageBufferBindingSize:512 * mib,maxBufferSize:512 * mib}};
+  let supplied;
+  const probe = (adapter,preference = "webgpu") => probeAsrCapabilities({modelSpec,preference,
+    navigator:{gpu:{requestAdapter:async () => adapter}},onWebGpuAdapter(value) { supplied = value; }});
+  assert.deepEqual((await probe(hardware,"auto")).reasonCodes,["webgpu-opt-in-required"]);
+  assert.deepEqual((await probe({...hardware,info:{description:"SwiftShader"}})).reasonCodes,["webgpu-software-adapter"]);
+  assert.deepEqual((await probe({...hardware,limits:{...hardware.limits,maxStorageBufferBindingSize:128 * mib}})).reasonCodes,["webgpu-buffer-limit"]);
+  assert.deepEqual((await probe({...hardware,limits:{...hardware.limits,maxBufferSize:128 * mib}})).reasonCodes,["webgpu-buffer-limit"]);
+  assert.equal(supplied,undefined);
+  const eligible = await probe(hardware);
+  assert.equal(supplied,hardware);
+  assert.equal(eligible.backend,"webgpu");
+  assert.equal(eligible.wordTiming,null);
+  assert.deepEqual(eligible.dtype,{encoder_model:"fp32",decoder_model_merged:"q4"});
+});
+
 test("short high-confidence bursts can survive while steady background and low energy stay rejected", () => {
   const make = (rms,background) => Array.from({length:20},(_,index) => index >= 4 && index < 11
     ? {probability:.91,rms} : {probability:.1,rms:background});
@@ -86,6 +108,19 @@ test("short high-confidence bursts can survive while steady background and low e
   assert.deepEqual(segmentSpeech(make(.03,.028)).spans,[]);
   assert.deepEqual(segmentSpeech(make(.001,.0001)).spans,[]);
   assert.deepEqual(segmentSpeech(Array(18).fill(.01)).spans,[]);
+});
+
+test("the widened check is limited to one high-confidence short burst plus bounded context", () => {
+  const frames = Array.from({length:100},(_,index) => ({
+    probability:index >= 35 && index < 38 ? .94 : index >= 70 && index < 74 ? .92 : .08,
+    rms:index >= 35 && index < 38 || index >= 70 && index < 74 ? .03 : .002,
+  }));
+  const result = segmentSpeech(frames);
+  assert.deepEqual(result.spans,[[35_840,37_888]]);
+  assert.deepEqual(shortSpeechRetry(result,51_200),{from:10_240,until:30_656,start:17_920,end:19_456});
+  const noisy = segmentSpeech(frames.map(frame => ({...frame,rms:.03})));
+  assert.equal(shortSpeechRetry(noisy,51_200),null);
+  assert.equal(shortSpeechRetry(segmentSpeech(Array(100).fill(.01)),51_200),null);
 });
 
 test("hard bounds split uninterrupted speech without duplicate padding", () => {
